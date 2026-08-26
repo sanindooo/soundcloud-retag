@@ -54,8 +54,17 @@ Choose the single best genre for each track from this list:
 
 Rules:
 - Return exactly one genre per track, taken verbatim from the list.
-- This library is predominantly UK bass music: UK garage, bassline, drum & bass,
-  breaks, plus some amapiano, afrobeats and reggaeton. Default toward those.
+- Judge every track on its own musical style. Do NOT assume anything about the
+  overall mix of the playlist, and do not let neighbouring tracks influence you.
+- Drum & bass subgenres (Liquid DnB, Jump Up DnB, Jungle, Dancefloor DnB, Filth
+  DnB, 140 DnB, Drum & Bass) apply ONLY to tracks that genuinely are drum & bass:
+  roughly 170-175 BPM, built on a fast breakbeat. Never use a DnB label as a
+  default or a catch-all. Most UK dance music is not drum & bass.
+- Likewise do not over-apply Tech House. Reserve it for genuine tech house, not
+  as a general bucket for four-to-the-floor tracks.
+- A great deal of contemporary UK dance music is UK garage, bassline, speed
+  garage or bass house — around 130-140 BPM with a shuffled or two-step groove.
+  Prefer those labels when the track fits, rather than reaching for DnB.
 - Never answer "Alternative", "Indie Rock", "Rock", "Pop" or "Dance" — none are
   in the list and none are useful to a DJ.
 - If genuinely unsure, pick the closest list entry rather than inventing one.

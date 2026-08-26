@@ -3,6 +3,7 @@
 import csv
 import json
 from pathlib import Path
+import re
 from typing import Optional
 
 import typer
@@ -22,18 +23,57 @@ console = Console()
 
 CONFIDENCE_STYLE = {"confident": "green", "review": "yellow", "unmatched": "red"}
 
-PLAYLIST_ARGUMENT = typer.Argument(
+TARGETS_ARGUMENT = typer.Argument(
     None,
-    metavar="[PLAYLIST]",
-    help="Spotify playlist share link, spotify: URI, or bare ID. "
-    "Falls back to SPOTIFY_PLAYLIST_URL in .env, then prompts.",
+    metavar="[TARGETS]...",
+    help="A Spotify playlist (share link, spotify: URI, or bare ID) and/or a folder "
+    "of audio files, in either order. Each falls back to .env when omitted.",
 )
 MUSIC_DIR_OPTION = typer.Option(
     None,
     "--music-dir",
     "-d",
-    help="Folder of audio files to process. Defaults to MUSIC_DIR in .env.",
+    help="Explicit folder of audio files. Overrides a folder given positionally.",
 )
+
+SPOTIFY_ID = re.compile(r"^[A-Za-z0-9]{22}$")
+
+
+def _looks_like_playlist(value: str) -> bool:
+    """A playlist reference, as opposed to a path on disk.
+
+    An existing directory always wins, so a folder that happens to be named like
+    a Spotify ID is still treated as a folder.
+    """
+    candidate = value.strip()
+    if Path(candidate).expanduser().is_dir():
+        return False
+    lowered = candidate.lower()
+    if "spotify.com" in lowered or lowered.startswith("spotify:"):
+        return True
+    if SPOTIFY_ID.match(candidate):
+        return True
+    return False
+
+
+def _split_targets(
+    targets: Optional[list[str]], music_dir: Optional[Path]
+) -> tuple[Optional[str], Optional[Path]]:
+    """Sort positional arguments into (playlist, folder), in either order."""
+    playlist: Optional[str] = None
+    folder: Optional[Path] = None
+    for value in targets or []:
+        if _looks_like_playlist(value):
+            if playlist:
+                raise SystemExit(f"Two playlists given: {playlist!r} and {value!r}")
+            playlist = value
+        else:
+            if folder:
+                raise SystemExit(f"Two folders given: {folder} and {value}")
+            folder = Path(value).expanduser()
+    if music_dir:
+        folder = music_dir
+    return playlist, folder
 
 
 def _resolve_playlist(playlist: Optional[str]) -> str:
@@ -198,12 +238,13 @@ def login(
 
 @app.command()
 def plan(
-    playlist: Optional[str] = PLAYLIST_ARGUMENT,
+    targets: Optional[list[str]] = TARGETS_ARGUMENT,
     music_dir: Optional[Path] = MUSIC_DIR_OPTION,
     save: bool = typer.Option(True, help="Write the plan to plans/"),
 ) -> None:
     """Dry run. Shows every rename it would make. Changes nothing."""
-    rows = _build_plan(playlist, music_dir)
+    playlist, folder = _split_targets(targets, music_dir)
+    rows = _build_plan(playlist, folder)
     _render(rows)
     if save:
         plans_dir = Path(__file__).resolve().parents[2] / "plans"
@@ -219,13 +260,14 @@ def plan(
 
 @app.command()
 def apply(
-    playlist: Optional[str] = PLAYLIST_ARGUMENT,
+    targets: Optional[list[str]] = TARGETS_ARGUMENT,
     music_dir: Optional[Path] = MUSIC_DIR_OPTION,
     include_review: bool = typer.Option(False, help="Also apply the yellow 'review' band"),
     tags_only: bool = typer.Option(False, help="Write tags and artwork but do not rename"),
 ) -> None:
     """Apply the plan: embed artwork + metadata, then rename."""
-    rows = _build_plan(playlist, music_dir)
+    playlist, folder = _split_targets(targets, music_dir)
+    rows = _build_plan(playlist, folder)
     _render(rows)
     allowed = {"confident"} | ({"review"} if include_review else set())
     actionable = [row for row in rows if row["confidence"] in allowed]

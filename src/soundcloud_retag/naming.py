@@ -56,7 +56,10 @@ def normalise_for_matching(text: str) -> str:
 
 
 def build_filename(artist: str, title: str, extension: str) -> str:
-    artist_part = sanitise_for_filename(artist)
-    title_part = sanitise_for_filename(title)
-    stem = f"{artist_part} - {title_part}" if artist_part else title_part
-    return f"{stem}{extension}"
+    """Filename is the song title only — the artist lives in the ID3 artist tag.
+
+    `artist` is accepted but deliberately unused: prefixing it makes folders
+    harder to scan, and DJ software reads the artist from the tag anyway.
+    """
+    del artist
+    return f"{sanitise_for_filename(title)}{extension}"

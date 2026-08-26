@@ -66,8 +66,12 @@ def write_tags(path: Path, track: SpotifyTrack, artwork_path: Path | None) -> No
                 data=artwork_path.read_bytes(),
             )
         )
+    # Rekordbox's WAV support for ID3v2.4 is unreliable — it silently drops
+    # frames. v2.3 is read correctly, so downgrade before saving. update_to_v23()
+    # also converts the v2.4-only TDRC year frame into TYER.
+    tags.update_to_v23()
     if container is not None:
-        container.save()
+        container.save(v2_version=3)
     else:
         tags.save(path, v2_version=3)
 
