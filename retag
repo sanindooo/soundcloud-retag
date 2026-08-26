@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Wrapper so you can just run `retag ...` without thinking about the venv.
 # Bootstraps the virtualenv and dependencies on first run.
+#
+#   retag                       dry run (safe default)
+#   retag --dry <link>          dry run
+#   retag apply <link>          apply for real
+#   retag apply <link> --dry    downgraded to a dry run
 set -euo pipefail
 
 # Resolve symlinks so the wrapper works when linked onto PATH.
@@ -31,9 +36,52 @@ if [ ! -f "$REPO_DIR/.env" ]; then
   exit 1
 fi
 
-# No subcommand given: default to the safe dry run.
-if [ $# -eq 0 ]; then
-  set -- plan
+# Let --help through untouched so it shows the top-level help.
+for arg in "$@"; do
+  if [ "$arg" = "--help" ] || [ "$arg" = "-h" ]; then
+    exec "$VENV_DIR/bin/retag" "$@"
+  fi
+done
+
+# Pull --dry out of the arguments; everything else passes through.
+DRY_RUN=0
+PASSTHROUGH=()
+for arg in "$@"; do
+  case "$arg" in
+    --dry|--dry-run|-n) DRY_RUN=1 ;;
+    *) PASSTHROUGH+=("$arg") ;;
+  esac
+done
+
+# First positional is the subcommand, if it is one.
+SUBCOMMAND=""
+if [ ${#PASSTHROUGH[@]} -gt 0 ]; then
+  case "${PASSTHROUGH[0]}" in
+    plan|apply)
+      SUBCOMMAND="${PASSTHROUGH[0]}"
+      PASSTHROUGH=(${PASSTHROUGH[@]+"${PASSTHROUGH[@]:1}"})
+      ;;
+  esac
 fi
 
-exec "$VENV_DIR/bin/retag" "$@"
+if [ "$DRY_RUN" -eq 1 ]; then
+  # --dry always wins, even over an explicit `apply`.
+  if [ "$SUBCOMMAND" = "apply" ]; then
+    echo "--dry given: previewing instead of applying." >&2
+  fi
+  SUBCOMMAND="plan"
+  # Drop apply-only flags that `plan` does not accept.
+  FILTERED=()
+  for arg in ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}; do
+    case "$arg" in
+      --include-review|--tags-only) ;;
+      *) FILTERED+=("$arg") ;;
+    esac
+  done
+  PASSTHROUGH=(${FILTERED[@]+"${FILTERED[@]}"})
+elif [ -z "$SUBCOMMAND" ]; then
+  # No subcommand at all: default to the safe dry run.
+  SUBCOMMAND="plan"
+fi
+
+exec "$VENV_DIR/bin/retag" "$SUBCOMMAND" ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}

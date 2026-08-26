@@ -29,13 +29,19 @@ so it works from any directory.
 ## Commands
 
 ```bash
-retag                                     # same as `retag plan` — the safe default
-retag plan  <playlist-link>               # preview every rename; writes plans/plan.csv
-retag apply <playlist-link>               # green (confident) matches only
-retag apply <playlist-link> --include-review   # also apply the yellow band
-retag apply <playlist-link> --tags-only        # tag + artwork, leave filenames alone
-retag plan  <playlist-link> -d "/some/other/folder"   # different folder
+retag                                    # dry run against the .env default playlist
+retag --dry <playlist-link>              # dry run
+retag apply <playlist-link>              # apply for real
+retag apply <playlist-link> --dry        # downgraded to a dry run, safely
+
+retag apply <link> --include-review      # also apply the yellow band
+retag apply <link> --tags-only           # tag + artwork, leave filenames alone
+retag --dry <link> -d "/other/folder"    # point at a different folder
 ```
+
+`--dry` (aliases: `--dry-run`, `-n`) always wins, even over an explicit `apply`,
+and apply-only flags are dropped when it downgrades the command. Running `retag`
+with no subcommand is a dry run too — you cannot mutate files by accident.
 
 The playlist can be a share link, a `spotify:` URI, or a bare ID. Precedence:
 **argument > `SPOTIFY_PLAYLIST_URL` in .env > interactive prompt.** So you can keep
