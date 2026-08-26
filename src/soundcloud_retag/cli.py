@@ -3,13 +3,14 @@
 import csv
 import json
 from pathlib import Path
+from typing import Optional
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
 from .config import settings
-from .matching import build_track, collect_audio_files, match_files
+from .matching import SpotifyTrack, build_track, collect_audio_files, match_files
 from .spotify import SpotifyClient, extract_playlist_id
 from .tagger import fetch_artwork, resolve_collision, target_path, write_tags
 
@@ -18,12 +19,40 @@ console = Console()
 
 CONFIDENCE_STYLE = {"confident": "green", "review": "yellow", "unmatched": "red"}
 
+PLAYLIST_ARGUMENT = typer.Argument(
+    None,
+    metavar="[PLAYLIST]",
+    help="Spotify playlist share link, spotify: URI, or bare ID. "
+    "Falls back to SPOTIFY_PLAYLIST_URL in .env, then prompts.",
+)
+MUSIC_DIR_OPTION = typer.Option(
+    None,
+    "--music-dir",
+    "-d",
+    help="Folder of audio files to process. Defaults to MUSIC_DIR in .env.",
+)
 
-def _load_playlist() -> list:
+
+def _resolve_playlist(playlist: Optional[str]) -> str:
+    """Argument wins, then the .env default, then ask."""
+    chosen = (playlist or settings.spotify_playlist_url or "").strip()
+    if not chosen:
+        chosen = typer.prompt("Paste the Spotify playlist link").strip()
+    if not chosen:
+        raise SystemExit("No playlist given.")
+    return chosen
+
+
+def _resolve_music_dir(music_dir: Optional[Path]) -> Path:
+    chosen = music_dir or settings.music_dir
+    if not chosen.is_dir():
+        raise SystemExit(f"Not a directory: {chosen}")
+    return chosen
+
+
+def _load_playlist(playlist_url: str) -> list[SpotifyTrack]:
     settings.require_credentials()
-    if not settings.spotify_playlist_url:
-        raise SystemExit("Set SPOTIFY_PLAYLIST_URL in .env")
-    playlist_id = extract_playlist_id(settings.spotify_playlist_url)
+    playlist_id = extract_playlist_id(playlist_url)
     with SpotifyClient(settings.spotify_client_id, settings.spotify_client_secret) as client:
         name = client.playlist_name(playlist_id)
         raw_tracks = client.playlist_tracks(playlist_id)
@@ -35,13 +64,13 @@ def _load_playlist() -> list:
     return tracks
 
 
-def _build_plan() -> list[dict]:
-    music_dir = settings.music_dir
-    if not music_dir.is_dir():
-        raise SystemExit(f"MUSIC_DIR does not exist: {music_dir}")
-    tracks = _load_playlist()
-    files = collect_audio_files(music_dir)
-    console.print(f"Local files in [bold]{music_dir}[/bold]: {len(files)}\n")
+def _build_plan(playlist: Optional[str], music_dir: Optional[Path]) -> list[dict]:
+    resolved_dir = _resolve_music_dir(music_dir)
+    tracks = _load_playlist(_resolve_playlist(playlist))
+    files = collect_audio_files(resolved_dir)
+    console.print(f"Local files in [bold]{resolved_dir}[/bold]: {len(files)}\n")
+    if not files:
+        raise SystemExit("No audio files found there.")
     rows = []
     for result in match_files(files, tracks):
         destination = target_path(result) if result.track else result.path
@@ -62,24 +91,22 @@ def _build_plan() -> list[dict]:
     return rows
 
 
-@app.command()
-def plan(save: bool = typer.Option(True, help="Write the plan to plans/plan.json and plan.csv")) -> None:
-    """Dry run. Shows every rename it would make. Changes nothing."""
-    rows = _build_plan()
+def _render(rows: list[dict]) -> None:
     table = Table(show_lines=False, header_style="bold")
-    table.add_column("current", overflow="fold", max_width=46)
-    table.add_column("proposed", overflow="fold", max_width=52)
+    table.add_column("current", overflow="fold", max_width=44)
+    table.add_column("proposed", overflow="fold", max_width=50)
     table.add_column("genre", overflow="fold", max_width=22)
     table.add_column("art", justify="center", width=3)
     table.add_column("score", justify="right", width=5)
     for row in rows:
         style = CONFIDENCE_STYLE[row["confidence"]]
+        proposed = (
+            "[red]— no match —[/red]"
+            if row["confidence"] == "unmatched"
+            else f"[{style}]{row['proposed']}[/{style}]"
+        )
         table.add_row(
-            row["current"],
-            f"[{style}]{row['proposed']}[/{style}]" if row["confidence"] != "unmatched" else "[red]— no match —[/red]",
-            row["genre"] or "-",
-            "Y" if row["artwork"] else "-",
-            str(row["score"]),
+            row["current"], proposed, row["genre"] or "-", "Y" if row["artwork"] else "-", str(row["score"])
         )
     console.print(table)
     counts = {level: sum(1 for r in rows if r["confidence"] == level) for level in CONFIDENCE_STYLE}
@@ -88,46 +115,59 @@ def plan(save: bool = typer.Option(True, help="Write the plan to plans/plan.json
         f"[yellow]{counts['review']} needs review[/yellow]  "
         f"[red]{counts['unmatched']} unmatched[/red]"
     )
+
+
+@app.command()
+def plan(
+    playlist: Optional[str] = PLAYLIST_ARGUMENT,
+    music_dir: Optional[Path] = MUSIC_DIR_OPTION,
+    save: bool = typer.Option(True, help="Write the plan to plans/"),
+) -> None:
+    """Dry run. Shows every rename it would make. Changes nothing."""
+    rows = _build_plan(playlist, music_dir)
+    _render(rows)
     if save:
         plans_dir = Path(__file__).resolve().parents[2] / "plans"
         plans_dir.mkdir(exist_ok=True)
         (plans_dir / "plan.json").write_text(json.dumps(rows, indent=2, ensure_ascii=False))
+        visible = [k for k in rows[0] if not k.startswith("_")]
         with (plans_dir / "plan.csv").open("w", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=[k for k in rows[0] if not k.startswith("_")])
+            writer = csv.DictWriter(handle, fieldnames=visible)
             writer.writeheader()
-            writer.writerows({k: v for k, v in row.items() if not k.startswith("_")} for row in rows)
-        console.print(f"Plan written to {plans_dir}/plan.csv — edit 'proposed' there if you want.")
+            writer.writerows({k: row[k] for k in visible} for row in rows)
+        console.print(f"Plan written to {plans_dir}/plan.csv")
 
 
 @app.command()
 def apply(
-    include_review: bool = typer.Option(False, help="Also apply matches in the yellow 'review' band"),
-    tags_only: bool = typer.Option(False, help="Write tags and artwork but do not rename files"),
+    playlist: Optional[str] = PLAYLIST_ARGUMENT,
+    music_dir: Optional[Path] = MUSIC_DIR_OPTION,
+    include_review: bool = typer.Option(False, help="Also apply the yellow 'review' band"),
+    tags_only: bool = typer.Option(False, help="Write tags and artwork but do not rename"),
 ) -> None:
     """Apply the plan: embed artwork + metadata, then rename."""
-    rows = _build_plan()
+    rows = _build_plan(playlist, music_dir)
+    _render(rows)
     allowed = {"confident"} | ({"review"} if include_review else set())
     actionable = [row for row in rows if row["confidence"] in allowed]
     if not actionable:
         raise SystemExit("Nothing to apply.")
-    console.print(f"Applying {len(actionable)} of {len(rows)} files…")
+    console.print(f"\nApplying {len(actionable)} of {len(rows)} files…")
     applied = 0
     for row in actionable:
         source = Path(row["_path"])
         artwork_path = fetch_artwork(row["artwork"], settings.artwork_dir)
+        track = SpotifyTrack(
+            track_id="",
+            title=row["title"],
+            artists=[a.strip() for a in row["artist"].split(",") if a.strip()],
+            primary_artist_id="",
+            album="",
+            release_date="",
+            artwork_url=row["artwork"],
+            genres=[g.strip() for g in row["genre"].split(";") if g.strip()],
+        )
         try:
-            from .matching import SpotifyTrack
-
-            track = SpotifyTrack(
-                track_id="",
-                title=row["title"],
-                artists=[a.strip() for a in row["artist"].split(",") if a.strip()],
-                primary_artist_id="",
-                album="",
-                release_date="",
-                artwork_url=row["artwork"],
-                genres=[g.strip() for g in row["genre"].split(";") if g.strip()],
-            )
             write_tags(source, track, artwork_path)
             if not tags_only:
                 destination = resolve_collision(Path(row["_destination"]), source)

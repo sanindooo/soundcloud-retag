@@ -22,18 +22,24 @@ characters DRmare replaced to make the name legal (`w_` was `w/`).
 
 ## Setup
 
-1. Fill in `.env` (see below).
-2. `./.venv/bin/retag plan` — dry run, changes nothing.
-3. `./.venv/bin/retag apply` — applies only the high-confidence matches.
+Add your Spotify keys to `.env`, then just run `retag`. The `retag` wrapper
+bootstraps its own virtualenv on first run and is symlinked onto your PATH,
+so it works from any directory.
 
 ## Commands
 
 ```bash
-./.venv/bin/retag plan                    # preview every rename; writes plans/plan.csv
-./.venv/bin/retag apply                   # green (confident) matches only
-./.venv/bin/retag apply --include-review   # also apply the yellow band
-./.venv/bin/retag apply --tags-only        # tag + artwork, leave filenames alone
+retag                                     # same as `retag plan` — the safe default
+retag plan  <playlist-link>               # preview every rename; writes plans/plan.csv
+retag apply <playlist-link>               # green (confident) matches only
+retag apply <playlist-link> --include-review   # also apply the yellow band
+retag apply <playlist-link> --tags-only        # tag + artwork, leave filenames alone
+retag plan  <playlist-link> -d "/some/other/folder"   # different folder
 ```
+
+The playlist can be a share link, a `spotify:` URI, or a bare ID. Precedence:
+**argument > `SPOTIFY_PLAYLIST_URL` in .env > interactive prompt.** So you can keep
+a default in `.env` and still override it by pasting a different link on the call.
 
 `plan` colour-codes by match confidence: green = confident, yellow = review, red = no match.
 

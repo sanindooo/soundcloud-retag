@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Wrapper so you can just run `retag ...` without thinking about the venv.
+# Bootstraps the virtualenv and dependencies on first run.
+set -euo pipefail
+
+# Resolve symlinks so the wrapper works when linked onto PATH.
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  LINK_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$LINK_DIR/$SOURCE"
+done
+REPO_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+VENV_DIR="$REPO_DIR/.venv"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+
+if [ ! -x "$VENV_DIR/bin/python" ]; then
+  echo "First run — creating virtualenv…" >&2
+  "$PYTHON_BIN" -m venv "$VENV_DIR"
+  "$VENV_DIR/bin/pip" install --quiet --upgrade pip
+  "$VENV_DIR/bin/pip" install --quiet -e "$REPO_DIR"
+fi
+
+if [ ! -x "$VENV_DIR/bin/retag" ]; then
+  "$VENV_DIR/bin/pip" install --quiet -e "$REPO_DIR"
+fi
+
+if [ ! -f "$REPO_DIR/.env" ]; then
+  cp "$REPO_DIR/.env.example" "$REPO_DIR/.env"
+  echo "Created $REPO_DIR/.env — add your Spotify keys, then run again." >&2
+  exit 1
+fi
+
+# No subcommand given: default to the safe dry run.
+if [ $# -eq 0 ]; then
+  set -- plan
+fi
+
+exec "$VENV_DIR/bin/retag" "$@"
