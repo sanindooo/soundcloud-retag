@@ -113,24 +113,25 @@ class SpotifyClient:
         """
         collected: list[dict[str, Any]] = []
         url = f"{API}/playlists/{playlist_id}/items"
-        params: dict[str, Any] | None = {"limit": 100, "additional_types": "track"}
+        params: dict[str, Any] | None = {"limit": 100}
         while url:
             page = self._get(url, params)
-            for item in page.get("items", []):
-                track = item.get("track")
-                if track and track.get("id"):
-                    collected.append(track)
+            for entry in page.get("items", []):
+                # Feb 2026: the payload moved from entry["track"] to entry["item"],
+                # and entry["track"] is now a boolean type-discriminator.
+                candidate = entry.get("item")
+                if not isinstance(candidate, dict):
+                    candidate = entry.get("track")
+                if not isinstance(candidate, dict):
+                    continue
+                if candidate.get("type") not in (None, "track"):
+                    continue  # skip podcast episodes
+                if candidate.get("id"):
+                    collected.append(candidate)
             url = page.get("next") or ""
             params = None
         return collected
 
-    def artist_genres(self, artist_ids: list[str]) -> dict[str, list[str]]:
-        """Genres live on the artist object, never on the track. Batched 50 at a time."""
-        unknown = [a for a in dict.fromkeys(artist_ids) if a and a not in self._artist_genre_cache]
-        for start in range(0, len(unknown), 50):
-            batch = unknown[start : start + 50]
-            payload = self._get(f"{API}/artists", {"ids": ",".join(batch)})
-            for artist in payload.get("artists") or []:
-                if artist:
-                    self._artist_genre_cache[artist["id"]] = artist.get("genres", [])
-        return self._artist_genre_cache
+    # NOTE: artist genres are gone. Spotify removed the `genres` field from the
+    # artist object in the Feb 2026 revision, and /artists?ids= (batch) now 403s
+    # for development-mode apps. Genre comes from genre.GenreResolver instead.

@@ -11,6 +11,7 @@ from rich.table import Table
 
 from .auth import get_user_token
 from .config import settings
+from .genre import GenreResolver
 from .matching import SpotifyTrack, build_track, collect_audio_files, match_files
 from .spotify import SpotifyClient, extract_playlist_id
 from .tagger import fetch_artwork, resolve_collision, target_path, write_tags
@@ -64,9 +65,15 @@ def _load_playlist(playlist_url: str) -> list[SpotifyTrack]:
         raw_tracks = client.playlist_tracks(playlist_id)
         console.print(f"Playlist [bold]{name}[/bold]: {len(raw_tracks)} tracks")
         tracks = [build_track(raw) for raw in raw_tracks]
-        genres_by_artist = client.artist_genres([t.primary_artist_id for t in tracks])
-    for track in tracks:
-        track.genres = genres_by_artist.get(track.primary_artist_id, [])
+
+    console.print("Looking up genres (Deezer)…")
+    resolver = GenreResolver(settings.cache_dir / "genres.json")
+    try:
+        for track in tracks:
+            primary = track.artists[0] if track.artists else ""
+            track.genres = resolver.lookup(primary, track.title)
+    finally:
+        resolver.close()
     return tracks
 
 
@@ -86,6 +93,8 @@ def _build_plan(playlist: Optional[str], music_dir: Optional[Path]) -> list[dict
                 "proposed": destination.name,
                 "artist": result.track.artist_display if result.track else "",
                 "title": result.track.title if result.track else "",
+                "album": result.track.album if result.track else "",
+                "year": (result.track.release_date or "")[:4] if result.track else "",
                 "genre": "; ".join(result.track.genres) if result.track else "",
                 "artwork": result.track.artwork_url if result.track else "",
                 "score": round(result.score, 1),
@@ -99,28 +108,37 @@ def _build_plan(playlist: Optional[str], music_dir: Optional[Path]) -> list[dict
 
 def _render(rows: list[dict]) -> None:
     table = Table(show_lines=False, header_style="bold")
-    table.add_column("current", overflow="fold", max_width=44)
-    table.add_column("proposed", overflow="fold", max_width=50)
-    table.add_column("genre", overflow="fold", max_width=22)
+    table.add_column("file", overflow="fold", max_width=34)
+    table.add_column("title", overflow="fold", max_width=26)
+    table.add_column("artist", overflow="fold", max_width=24)
+    table.add_column("album", overflow="fold", max_width=20)
+    table.add_column("genre", overflow="fold", max_width=14)
     table.add_column("art", justify="center", width=3)
     table.add_column("score", justify="right", width=5)
     for row in rows:
         style = CONFIDENCE_STYLE[row["confidence"]]
-        proposed = (
-            "[red]— no match —[/red]"
-            if row["confidence"] == "unmatched"
-            else f"[{style}]{row['proposed']}[/{style}]"
-        )
+        if row["confidence"] == "unmatched":
+            table.add_row(row["current"], "[red]— no match —[/red]", "", "", "", "", str(row["score"]))
+            continue
         table.add_row(
-            row["current"], proposed, row["genre"] or "-", "Y" if row["artwork"] else "-", str(row["score"])
+            row["current"],
+            f"[{style}]{row['title']}[/{style}]",
+            row["artist"],
+            row["album"] or "-",
+            row["genre"] or "[dim]-[/dim]",
+            "Y" if row["artwork"] else "-",
+            str(row["score"]),
         )
     console.print(table)
     counts = {level: sum(1 for r in rows if r["confidence"] == level) for level in CONFIDENCE_STYLE}
+    missing_genre = sum(1 for r in rows if r["confidence"] != "unmatched" and not r["genre"])
     console.print(
         f"\n[green]{counts['confident']} confident[/green]  "
         f"[yellow]{counts['review']} needs review[/yellow]  "
         f"[red]{counts['unmatched']} unmatched[/red]"
     )
+    if missing_genre:
+        console.print(f"[dim]{missing_genre} matched tracks have no genre — edit plans/plan.csv to set them.[/dim]")
 
 
 @app.command()
@@ -186,8 +204,8 @@ def apply(
             title=row["title"],
             artists=[a.strip() for a in row["artist"].split(",") if a.strip()],
             primary_artist_id="",
-            album="",
-            release_date="",
+            album=row["album"],
+            release_date=row["year"],
             artwork_url=row["artwork"],
             genres=[g.strip() for g in row["genre"].split(";") if g.strip()],
         )
