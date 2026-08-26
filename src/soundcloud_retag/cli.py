@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from .auth import get_user_token
 from .config import settings
 from .matching import SpotifyTrack, build_track, collect_audio_files, match_files
 from .spotify import SpotifyClient, extract_playlist_id
@@ -53,7 +54,12 @@ def _resolve_music_dir(music_dir: Optional[Path]) -> Path:
 def _load_playlist(playlist_url: str) -> list[SpotifyTrack]:
     settings.require_credentials()
     playlist_id = extract_playlist_id(playlist_url)
-    with SpotifyClient(settings.spotify_client_id, settings.spotify_client_secret) as client:
+    with SpotifyClient(
+        settings.spotify_client_id,
+        settings.spotify_client_secret,
+        settings.spotify_redirect_uri,
+        settings.token_cache_path,
+    ) as client:
         name = client.playlist_name(playlist_id)
         raw_tracks = client.playlist_tracks(playlist_id)
         console.print(f"Playlist [bold]{name}[/bold]: {len(raw_tracks)} tracks")
@@ -115,6 +121,24 @@ def _render(rows: list[dict]) -> None:
         f"[yellow]{counts['review']} needs review[/yellow]  "
         f"[red]{counts['unmatched']} unmatched[/red]"
     )
+
+
+@app.command()
+def login(
+    force: bool = typer.Option(False, "--force", help="Discard the cached token and re-authorise"),
+) -> None:
+    """Authorise with Spotify. Opens a browser once, then caches a refresh token."""
+    settings.require_credentials()
+    console.print(f"Redirect URI in use: [bold]{settings.spotify_redirect_uri}[/bold]")
+    console.print("This exact URI must be saved under 'Redirect URIs' in your Spotify app settings.\n")
+    get_user_token(
+        settings.spotify_client_id,
+        settings.spotify_client_secret,
+        settings.spotify_redirect_uri,
+        settings.token_cache_path,
+        force=force,
+    )
+    console.print(f"[green]Authorised.[/green] Token cached at {settings.token_cache_path}")
 
 
 @app.command()

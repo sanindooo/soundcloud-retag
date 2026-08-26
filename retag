@@ -57,7 +57,7 @@ done
 SUBCOMMAND=""
 if [ ${#PASSTHROUGH[@]} -gt 0 ]; then
   case "${PASSTHROUGH[0]}" in
-    plan|apply)
+    plan|apply|login)
       SUBCOMMAND="${PASSTHROUGH[0]}"
       PASSTHROUGH=(${PASSTHROUGH[@]+"${PASSTHROUGH[@]:1}"})
       ;;

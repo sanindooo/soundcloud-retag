@@ -16,11 +16,16 @@ class Settings(BaseSettings):
     spotify_client_id: str = Field(default="")
     spotify_client_secret: str = Field(default="")
     spotify_playlist_url: str = Field(default="")
+    spotify_redirect_uri: str = Field(default="http://127.0.0.1:8888/callback")
     music_dir: Path = Field(default=Path.home() / "Documents/DRmare Music Converter/OP001")
 
     @property
     def cache_dir(self) -> Path:
         return Path(__file__).resolve().parents[2] / ".cache"
+
+    @property
+    def token_cache_path(self) -> Path:
+        return self.cache_dir / "spotify-token.json"
 
     @property
     def artwork_dir(self) -> Path:

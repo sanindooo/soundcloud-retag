@@ -1,16 +1,25 @@
-"""Minimal Spotify Web API client using the Client Credentials flow.
+"""Minimal Spotify Web API client.
 
-Client Credentials is enough to read a *public* playlist and the artist objects
-that carry genre. It needs no redirect URI and no user login. If the playlist is
-private, Spotify returns 404 here — make it public, or share it via link.
+Two things changed in Spotify's February 2026 API revision, and both bite here:
+
+1. `/playlists/{id}/tracks` was removed and renamed to `/playlists/{id}/items`.
+   The old path now returns 403, and the `tracks` field is stripped from the
+   playlist object entirely.
+2. `/playlists/{id}/items` requires *user* authentication — a Client Credentials
+   token gets 401 "Valid user authentication required".
+
+So we use the Authorization Code flow against the /items endpoint.
+See https://developer.spotify.com/documentation/web-api/references/changes/february-2026
 """
 
-import base64
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
+
+from .auth import get_user_token
 
 API = "https://api.spotify.com/v1"
 TOKEN_URL = "https://accounts.spotify.com/api/token"
@@ -30,11 +39,18 @@ def extract_playlist_id(playlist_url: str) -> str:
 
 
 class SpotifyClient:
-    def __init__(self, client_id: str, client_secret: str) -> None:
+    def __init__(
+        self,
+        client_id: str,
+        client_secret: str,
+        redirect_uri: str,
+        token_cache_path: Path,
+    ) -> None:
         self._client_id = client_id
         self._client_secret = client_secret
+        self._redirect_uri = redirect_uri
+        self._token_cache_path = token_cache_path
         self._token = ""
-        self._token_expires_at = 0.0
         self._http = httpx.Client(timeout=30.0)
         self._artist_genre_cache: dict[str, list[str]] = {}
 
@@ -47,25 +63,16 @@ class SpotifyClient:
     def __exit__(self, *_exc: object) -> None:
         self.close()
 
-    def _authorize(self) -> str:
-        if self._token and time.time() < self._token_expires_at - 60:
+    def _authorize(self, reauthenticate: bool = False) -> str:
+        if self._token and not reauthenticate:
             return self._token
-        basic = base64.b64encode(
-            f"{self._client_id}:{self._client_secret}".encode()
-        ).decode()
-        response = self._http.post(
-            TOKEN_URL,
-            data={"grant_type": "client_credentials"},
-            headers={"Authorization": f"Basic {basic}"},
+        self._token = get_user_token(
+            self._client_id,
+            self._client_secret,
+            self._redirect_uri,
+            self._token_cache_path,
+            reauthenticate=reauthenticate,
         )
-        if response.status_code != 200:
-            raise SystemExit(
-                f"Spotify auth failed ({response.status_code}). "
-                f"Check SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET. Body: {response.text[:300]}"
-            )
-        payload = response.json()
-        self._token = payload["access_token"]
-        self._token_expires_at = time.time() + payload.get("expires_in", 3600)
         return self._token
 
     def _get(self, url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -80,12 +87,17 @@ class SpotifyClient:
                 continue
             if response.status_code == 401 and attempt == 0:
                 self._token = ""
+                self._authorize(reauthenticate=True)
                 continue
+            if response.status_code in (401, 403) and attempt >= 1:
+                raise SystemExit(
+                    f"Spotify returned {response.status_code} for {url}.\n"
+                    "Check that your redirect URI is saved in the app settings, "
+                    "then run `retag login --force`."
+                )
             if response.status_code == 404:
                 raise SystemExit(
-                    "Spotify returned 404. The playlist is most likely private — "
-                    "Client Credentials can only read public playlists. "
-                    "Set it to public (or 'anyone with the link') and retry."
+                    "Spotify returned 404 — that playlist ID does not resolve for your account."
                 )
             response.raise_for_status()
             return response.json()
@@ -95,9 +107,12 @@ class SpotifyClient:
         return self._get(f"{API}/playlists/{playlist_id}", {"fields": "name"}).get("name", "")
 
     def playlist_tracks(self, playlist_id: str) -> list[dict[str, Any]]:
-        """Every track object in the playlist, following pagination."""
+        """Every track object in the playlist, following pagination.
+
+        Uses /items — /tracks was removed in the February 2026 API revision.
+        """
         collected: list[dict[str, Any]] = []
-        url = f"{API}/playlists/{playlist_id}/tracks"
+        url = f"{API}/playlists/{playlist_id}/items"
         params: dict[str, Any] | None = {"limit": 100, "additional_types": "track"}
         while url:
             page = self._get(url, params)
