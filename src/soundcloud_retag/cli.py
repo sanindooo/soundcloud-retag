@@ -12,6 +12,7 @@ from rich.table import Table
 from .auth import get_user_token
 from .config import settings
 from .genre import GenreResolver
+from .llm_genre import LLMGenreResolver
 from .matching import SpotifyTrack, build_track, collect_audio_files, match_files
 from .spotify import SpotifyClient, extract_playlist_id
 from .tagger import fetch_artwork, resolve_collision, target_path, write_tags
@@ -66,15 +67,51 @@ def _load_playlist(playlist_url: str) -> list[SpotifyTrack]:
         console.print(f"Playlist [bold]{name}[/bold]: {len(raw_tracks)} tracks")
         tracks = [build_track(raw) for raw in raw_tracks]
 
-    console.print("Looking up genres (Deezer)…")
+    _apply_genres(tracks)
+    return tracks
+
+
+def _apply_genres(tracks: list[SpotifyTrack]) -> None:
+    """Deezer supplies a weak hint; Claude does the actual classification."""
+    console.print("Looking up genre hints (Deezer)…")
+    hints: dict[str, str] = {}
     resolver = GenreResolver(settings.cache_dir / "genres.json")
     try:
         for track in tracks:
             primary = track.artists[0] if track.artists else ""
-            track.genres = resolver.lookup(primary, track.title)
+            found = resolver.lookup(primary, track.title)
+            hints[f"{primary}|{track.title}".lower()] = "; ".join(found)
+            track.genres = found
     finally:
         resolver.close()
-    return tracks
+
+    if not settings.anthropic_api_key:
+        console.print(
+            "[yellow]No ANTHROPIC_API_KEY in .env — falling back to Deezer genres, "
+            "which are unreliable for this library.[/yellow]"
+        )
+        return
+
+    console.print(f"Classifying {len(tracks)} genres with Claude…")
+    classifier = LLMGenreResolver(settings.cache_dir / "genres-llm.json", settings.anthropic_api_key)
+    payload = [
+        (
+            track.artists[0] if track.artists else "",
+            track.title,
+            hints.get(f"{(track.artists[0] if track.artists else '')}|{track.title}".lower(), ""),
+        )
+        for track in tracks
+    ]
+    try:
+        classifier.classify(payload)
+    except Exception as error:  # noqa: BLE001 - never let genre kill the run
+        console.print(f"[yellow]Genre classification failed ({error}); keeping Deezer values.[/yellow]")
+        return
+    for track in tracks:
+        primary = track.artists[0] if track.artists else ""
+        classified = classifier.get(primary, track.title)
+        if classified:
+            track.genres = [classified]
 
 
 def _build_plan(playlist: Optional[str], music_dir: Optional[Path]) -> list[dict]:

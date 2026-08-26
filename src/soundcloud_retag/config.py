@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     spotify_client_secret: str = Field(default="")
     spotify_playlist_url: str = Field(default="")
     spotify_redirect_uri: str = Field(default="http://127.0.0.1:8888/callback")
+    anthropic_api_key: str = Field(default="")
     music_dir: Path = Field(default=Path.home() / "Documents/DRmare Music Converter/OP001")
 
     @property
