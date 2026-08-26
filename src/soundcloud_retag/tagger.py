@@ -1,0 +1,92 @@
+"""Write ID3 metadata and embedded artwork, then rename the file on disk."""
+
+import hashlib
+from pathlib import Path
+
+import httpx
+from mutagen.id3 import APIC, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, ID3NoHeaderError
+from mutagen.wave import WAVE
+
+from .matching import MatchResult, SpotifyTrack
+from .naming import build_filename
+
+
+def fetch_artwork(artwork_url: str, artwork_dir: Path) -> Path | None:
+    """Download cover art once and cache it by URL hash."""
+    if not artwork_url:
+        return None
+    artwork_dir.mkdir(parents=True, exist_ok=True)
+    cached = artwork_dir / f"{hashlib.sha1(artwork_url.encode()).hexdigest()}.jpg"
+    if cached.exists():
+        return cached
+    try:
+        response = httpx.get(artwork_url, timeout=30.0, follow_redirects=True)
+        response.raise_for_status()
+    except httpx.HTTPError:
+        return None
+    cached.write_bytes(response.content)
+    return cached
+
+
+def _open_id3(path: Path) -> tuple[ID3, object]:
+    """WAV keeps ID3 in a RIFF chunk; mutagen's WAVE handles that for us."""
+    if path.suffix.lower() in {".wav", ".wave"}:
+        container = WAVE(path)
+        if container.tags is None:
+            container.add_tags()
+        return container.tags, container
+    try:
+        return ID3(path), None
+    except ID3NoHeaderError:
+        tags = ID3()
+        tags.save(path)
+        return ID3(path), None
+
+
+def write_tags(path: Path, track: SpotifyTrack, artwork_path: Path | None) -> None:
+    tags, container = _open_id3(path)
+    tags.setall("TIT2", [TIT2(encoding=3, text=track.title)])
+    tags.setall("TPE1", [TPE1(encoding=3, text=track.artist_display)])
+    if track.artists:
+        tags.setall("TPE2", [TPE2(encoding=3, text=track.artists[0])])
+    if track.album:
+        tags.setall("TALB", [TALB(encoding=3, text=track.album)])
+    if track.genres:
+        tags.setall("TCON", [TCON(encoding=3, text="; ".join(track.genres))])
+    if track.release_date:
+        tags.setall("TDRC", [TDRC(encoding=3, text=track.release_date[:4])])
+    if artwork_path and artwork_path.exists():
+        tags.delall("APIC")
+        tags.add(
+            APIC(
+                encoding=3,
+                mime="image/jpeg",
+                type=3,  # front cover
+                desc="Cover",
+                data=artwork_path.read_bytes(),
+            )
+        )
+    if container is not None:
+        container.save()
+    else:
+        tags.save(path, v2_version=3)
+
+
+def target_path(result: MatchResult) -> Path:
+    assert result.track is not None
+    filename = build_filename(
+        result.track.artist_display, result.track.title, result.path.suffix.lower()
+    )
+    return result.path.with_name(filename)
+
+
+def resolve_collision(destination: Path, source: Path) -> Path:
+    """Never clobber: append ' (2)', ' (3)' … if the target name is taken."""
+    if not destination.exists() or destination.resolve() == source.resolve():
+        return destination
+    counter = 2
+    while True:
+        candidate = destination.with_name(f"{destination.stem} ({counter}){destination.suffix}")
+        if not candidate.exists():
+            return candidate
+        counter += 1
