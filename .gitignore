@@ -8,3 +8,4 @@ artwork/
 .ruff_cache/
 .pytest_cache/
 *.egg-info/
+playlists.toml

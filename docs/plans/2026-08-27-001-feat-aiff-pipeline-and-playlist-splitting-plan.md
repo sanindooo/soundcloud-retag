@@ -15,7 +15,7 @@ execution: code
 
 - **Objective:** Make every tag `retag` writes visible in Rekordbox, and split a master Spotify playlist into vibe folders driven by a config file.
 - **Product authority:** Stephen (sole user, DJ performing on XDJ-700 and XDJ-AZ).
-- **Open blockers:** Q1 blocks implementation. The root-cause diagnosis is unconfirmed, and a competing explanation fits the same evidence. Q4 blocks any destructive run: the rollback this plan assumed exists does not.
+- **Open blockers:** Q4 blocks any destructive run: no backup of `OP001/` exists. Q1 is resolved — see Problem Frame.
 
 ---
 
@@ -27,38 +27,41 @@ Convert `retag` output to AIFF so Rekordbox can read the artist, album, genre an
 
 ### Problem Frame
 
-`retag` writes correct ID3v2.3 tags to WAV files, and Rekordbox displays roughly half of them as blank or stale. The tags themselves are correct — verified present on 63 of 66 files.
+`retag` writes correct ID3v2.3 tags to WAV files, and Rekordbox displays none of them. **Confirmed by controlled test on 2026-08-27**, not inferred.
 
-**Two explanations fit the evidence equally well, and the plan cannot proceed until one is eliminated.**
-
-*Hypothesis A — Rekordbox reads the wrong metadata store.* A WAV is a RIFF container with two independent stores. Rekordbox is understood to read the RIFF `LIST/INFO` chunk; `retag` writes only the `id3 ` chunk:
+Rekordbox reads a WAV's RIFF `LIST/INFO` chunk and ignores the `id3 ` chunk entirely. `retag` writes only the `id3 ` chunk:
 
 ```
 1999.wav
   fmt   16
-  LIST  26          <- RIFF INFO. Contains only "Lavf60.16.100"
+  LIST  26          <- RIFF INFO. Rekordbox reads THIS. Held only "Lavf60.16.100"
   data  28090368
-  id3   99424       <- everything retag writes, 28MB in
+  id3   99424       <- everything retag writes, 28MB in. Ignored.
 ```
 
-*Hypothesis B — stale Rekordbox collection entries.* Rekordbox indexes by absolute path. Every `OP001/` file was renamed twice (most recently in commit `ea9c8eb`), which orphans the original collection entries. An orphaned entry displays whatever was cached at first import: the DRmare-era SoundCloud uploader for files that had one, and blank for files that did not.
+Five single-variable test files were imported fresh into Rekordbox, each carrying identical metadata:
 
-Measured across the 66 files:
+| Test file | Difference | Rekordbox result |
+|---|---|---|
+| `TEST-D-wav-untouched.wav` | byte-identical to a live file | nothing |
+| `TEST-E-wav-uppercase-ID3.wav` | 2 bytes: `id3 ` to `ID3 ` | nothing |
+| `TEST-B-wav-riffinfo.wav` | RIFF INFO populated | artist, album, genre — **no artwork** |
+| `TEST-A-aiff.aiff` | AIFF container | everything, including artwork |
+| `TEST-C-flac.flac` | FLAC container | everything, but Rekordbox warns it will not play on some CDJ/XDJ models |
 
-| RIFF `LIST/INFO` state | Files | Hypothesis A predicts | Hypothesis B predicts |
-|---|---|---|---|
-| Has `IART` | 36 | Stale uploader shown | Stale uploader shown |
-| No `IART` | 30 (45%) | Blank | Blank |
+Three conclusions follow, each eliminating a cheaper alternative:
 
-Both hypotheses predict the observed split exactly, with no residual. The 45% figure matching the reported "about 50%" therefore confirms neither. Excluding the 3 files that carry no `id3 ` chunk at all, the bare-INFO share is 27/63 (43%).
+1. **Stale collection entries are not the cause.** `1999.wav` was imported fresh after its prior entry was deleted, and still displayed nothing despite carrying a correct ID3v2.3 artist, album and embedded cover.
+2. **Chunk-id casing is not the cause.** D and E differ by exactly two bytes and behaved identically, so no in-place two-byte fix exists.
+3. **Cover art cannot be carried in WAV.** B proves RIFF INFO supplies artist, album and genre, and that it has no image field. Text tags are fixable in WAV; artwork is not.
 
-Cover art is the one axis where the hypotheses diverge in consequence. The RIFF `INFO` chunk has no image field, and embedded `APIC` inside a WAV `id3 ` chunk is unreliably supported across DJ software — so AIFF is the safer container regardless of which hypothesis holds. Two secondary factors are in play and are isolated by the Q1 tests: mutagen writes the chunk id lowercase as `id3 ` where much of the ecosystem expects `ID3 `, and the chunk sits after the 28MB `data` chunk.
+Converting to AIFF is therefore the only remedy that delivers artwork, and Rekordbox's own device warning on the FLAC import independently confirms the XDJ-700 constraint that ruled FLAC out.
 
 Separately, the master playlist is worked as several overlapping vibe subsets. Building those folders by hand does not scale, and around 40-50 playlist tracks are not yet ripped.
 
 ### Key Decisions
 
-- **AIFF is the output container.** (session-settled: user-directed — chosen over FLAC and over repaired WAV.) The XDJ-700 rejects FLAC and ALAC, and Mac Music cannot play FLAC. AIFF is the only candidate satisfying every playback target. This decision survives Q1 resolving either way, because cover art argues for it independently — but if Hypothesis B is correct, AIFF is no longer the fix for the blank *text* tags, and a Rekordbox re-import is.
+- **AIFF is the output container.** (session-settled: user-directed — chosen over FLAC and over repaired WAV.) The XDJ-700 rejects FLAC and ALAC, and Mac Music cannot play FLAC. AIFF is the only candidate satisfying every playback target. Confirmed by the Q1 test: AIFF displays artist, album, genre and artwork in Rekordbox where WAV displays nothing.
 
 - **DRmare stays set to WAV; `retag` owns the conversion.** (session-settled: user-approved.) WAV, FLAC and AIFF decode to an identical PCM hash `4b6fc5a9e3ca5dcf710072513f8f9148`, verified including a WAV to FLAC to AIFF round trip. Container choice carries no quality consequence.
 
@@ -179,12 +182,7 @@ Separately, the master playlist is worked as several overlapping vibe subsets. B
 
 ### Outstanding Questions
 
-- Q1. **Blocking.** Which hypothesis explains the blank tags. Five files sit in `Documents/DRmare Music Converter/_rekordbox-test/`. Import each **fresh** and read the result:
-  - `TEST-D-wav-untouched.wav` — byte-identical to a live blank-displaying file. **If artist displays, Hypothesis B is confirmed and A is falsified:** the ID3 chunk is read, and the blanks were stale collection entries all along.
-  - `TEST-E-wav-uppercase-ID3.wav` — differs from D by exactly 2 bytes, the chunk-id case. If D fails and E succeeds, chunk casing is the cause and WAV text tags are fixable in place.
-  - `TEST-A-aiff.aiff` — the proposed output format.
-  - `TEST-B-wav-riffinfo.wav` — its RIFF INFO and ID3 chunks carry identical values, so its **text result is uninformative**. Only its artwork result discriminates.
-  - `TEST-C-flac.flac` — expected to work in Rekordbox but not load on the XDJ-700.
+- Q1. **RESOLVED 2026-08-27.** Rekordbox reads RIFF `LIST/INFO` on WAV and ignores the `id3 ` chunk regardless of casing. AIFF and FLAC both display fully; FLAC is excluded by the XDJ-700. Evidence is in the Problem Frame table; the five test files remain in `Documents/DRmare Music Converter/_rekordbox-test/`.
 - Q2. Re-run pruning. When a track is dropped from a vibe playlist and `retag split` runs again, the proposed default is to leave the file and report it as orphaned rather than delete it. Confirm before implementing deletion.
 - Q3. Whether the 3,081 MP3s carry correct metadata or merely readable metadata. If the latter, retagging them is a follow-up rather than settled out of scope.
 - Q4. **Blocking any destructive run.** No `OP001.backup` exists on disk — the earlier claim that a 2.9GB rollback was retained is false. A backup must be taken before the first convert-and-delete run, and 2.3G must be found for it against 14Gi free.

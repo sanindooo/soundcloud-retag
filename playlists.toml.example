@@ -1,0 +1,36 @@
+# playlists.toml — master playlist + vibe splits
+#
+# STATUS: NOT YET WIRED UP. `retag split` does not exist yet (plan R13-R24).
+# Fill this in now and it'll be ready the moment the split command lands.
+#
+# Copy to playlists.toml (which is gitignored) and paste your Spotify URLs.
+
+[master]
+# The full playlist. Everything gets downloaded, tagged and kept here.
+url    = "https://open.spotify.com/playlist/XXXXXXXXXXXXXXXXXXXXXX"
+folder = "OP001"
+
+# Each vibe is a SUBSET of the master. Tagged files are COPIED from the
+# master folder into a sibling folder of the same name.
+#
+# WARNING: 58 folders already exist as siblings of OP001 — "140 DNB",
+# "Amapiano Sweet", "Dancefloor DNB", "Jump Up DNB" and so on. Reusing one
+# of those names would write into your existing MP3s. Pick fresh names, or
+# prefix them, e.g. "OP001 - Garage".
+
+[[vibe]]
+url    = "https://open.spotify.com/playlist/XXXXXXXXXXXXXXXXXXXXXX"
+folder = "OP001 - Garage"
+
+[[vibe]]
+url    = "https://open.spotify.com/playlist/XXXXXXXXXXXXXXXXXXXXXX"
+folder = "OP001 - House"
+
+[[vibe]]
+url    = "https://open.spotify.com/playlist/XXXXXXXXXXXXXXXXXXXXXX"
+folder = "OP001 - Disco"
+
+# Add as many [[vibe]] blocks as you need.
+# Disk cost: each vibe holds full copies. 103 tracks is ~4.2GB per full
+# copy in WAV or AIFF, and you have 19GB free — so budget roughly 4 vibes
+# before it gets tight.
