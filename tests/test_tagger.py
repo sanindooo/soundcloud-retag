@@ -11,7 +11,7 @@ from mutagen.id3 import ID3
 from mutagen.wave import WAVE
 
 from soundcloud_retag.matching import SpotifyTrack
-from soundcloud_retag.tagger import write_tags
+from soundcloud_retag.tagger import resolve_collision, write_tags
 
 FFMPEG = shutil.which("ffmpeg") or "/usr/local/bin/ffmpeg"
 FFPROBE = shutil.which("ffprobe") or "/usr/local/bin/ffprobe"
@@ -146,3 +146,23 @@ def test_wav_still_round_trips(tmp_path: Path, track: SpotifyTrack, artwork: Pat
 
     _assert_all_frames(WAVE(path).tags, track)
     assert "wav" in _ffprobe(path)["format"]["format_name"]
+
+
+def test_case_only_rename_is_not_treated_as_a_collision(tmp_path):
+    """macOS is case-insensitive: `one.wav` -> `One.wav` is a rename, not a clash.
+
+    Comparing resolve() alone saw the destination as "existing" with a
+    different string and invented a ' (2)' suffix, so a track whose title
+    differed from its filename only in capitalisation gained a duplicate
+    marker it never earned.
+    """
+    source = tmp_path / "one.wav"
+    source.write_bytes(b"audio")
+    assert resolve_collision(tmp_path / "One.wav", source).name == "One.wav"
+
+
+def test_a_genuine_collision_still_gets_a_suffix(tmp_path):
+    source = tmp_path / "source.wav"
+    source.write_bytes(b"audio")
+    (tmp_path / "taken.wav").write_bytes(b"other")
+    assert resolve_collision(tmp_path / "taken.wav", source).name == "taken (2).wav"

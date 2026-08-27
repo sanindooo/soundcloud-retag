@@ -7,14 +7,19 @@ import re
 from typing import Optional
 
 import typer
+from mutagen.aiff import AIFF
 from rich.console import Console
 from rich.table import Table
 
 from .auth import get_user_token
 from .config import settings
+from .convert import convert_to_aiff, probe_stream, verify_lossless
 from .genre import GenreResolver
 from .llm_genre import LLMGenreResolver
-from .matching import SpotifyTrack, build_track, collect_audio_files, match_files
+from .matching import MatchResult, SpotifyTrack, build_track, collect_audio_files, match_files
+from .playlists import load_config, validate_against_spotify
+from .safety import check_free_space, ensure_backup, estimate_bytes
+from .splitter import run_split, selections_from_report
 from .spotify import SpotifyClient, extract_playlist_id
 from .tagger import fetch_artwork, resolve_collision, target_path, write_tags
 
@@ -22,6 +27,16 @@ app = typer.Typer(add_completion=False, help=__doc__)
 console = Console()
 
 CONFIDENCE_STYLE = {"confident": "green", "review": "yellow", "unmatched": "red"}
+
+#: Decompressing an MP3 to PCM inflates it roughly five-fold; WAV/FLAC land near 1:1.
+MP3_GROWTH_FACTOR = 4.8
+LOSSLESS_GROWTH_FACTOR = 1.0
+
+#: Rekordbox keeps its own absolute paths, so a converted library leaves orphaned entries
+#: behind. Recording every source -> output pair is the only way to find them afterwards.
+PATH_MAP_NAME = ".retag-paths.tsv"
+
+AIFF_SUFFIXES = {".aiff", ".aif"}
 
 TARGETS_ARGUMENT = typer.Argument(
     None,
@@ -258,14 +273,133 @@ def plan(
         console.print(f"Plan written to {plans_dir}/plan.csv")
 
 
+def _track_from_row(row: dict) -> SpotifyTrack:
+    """Rebuild the track from the rendered plan row, so an edited plans/plan.csv still applies."""
+    return SpotifyTrack(
+        track_id="",
+        title=row["title"],
+        artists=[a.strip() for a in row["artist"].split(",") if a.strip()],
+        primary_artist_id="",
+        album=row["album"],
+        release_date=row["year"],
+        artwork_url=row["artwork"],
+        genres=[g.strip() for g in row["genre"].split(";") if g.strip()],
+    )
+
+
+def _aiff_is_readable(path: Path) -> str:
+    """Empty string when the tagged AIFF still parses; otherwise the reason it does not.
+
+    write_tags has to splice an "ID3 " chunk into the FORM container. Getting that wrong
+    produces a file that looks fine on disk and opens in nothing, so the source is not a
+    candidate for deletion until the output has been reopened and re-probed.
+    """
+    try:
+        AIFF(path)
+    except Exception as error:  # noqa: BLE001 - any parse failure is a failure
+        return f"tagged AIFF will not reopen ({error})"
+    if probe_stream(path) is None:
+        return "tagged AIFF no longer probes as audio"
+    return ""
+
+
+def _preflight_space(actionable_sources: list[Path], folder: Path, delete_source: bool) -> None:
+    """Refuse to start a conversion that cannot fit, rather than half-fill the volume."""
+    mp3s = [p for p in actionable_sources if p.suffix.lower() == ".mp3"]
+    lossless = [p for p in actionable_sources if p.suffix.lower() != ".mp3"]
+    needed = estimate_bytes(lossless, LOSSLESS_GROWTH_FACTOR)
+    needed += estimate_bytes(mp3s, MP3_GROWTH_FACTOR)
+    if delete_source:
+        # ensure_backup copies the sources before anything is removed; that copy needs room too.
+        needed += estimate_bytes(actionable_sources, LOSSLESS_GROWTH_FACTOR)
+    check_free_space(folder, needed)
+
+
+def _convert_one(
+    source: Path,
+    track: SpotifyTrack,
+    artwork_path: Path | None,
+    *,
+    allow_mp3: bool,
+    delete_source: bool,
+    rename: bool,
+) -> Path | None:
+    """Convert, verify, tag, re-open and rename one file. Returns the AIFF, or None if skipped.
+
+    KTD6: every early return here leaves the source exactly where it was. The library has no
+    backup, so a mistake must cost disk, not music — the source is unlinked only once the
+    conversion has been verified lossless AND the tagged output has been proved readable.
+    """
+    suffix = source.suffix.lower()
+    if suffix == ".mp3" and not allow_mp3:
+        console.print(
+            f"[yellow]SKIPPED[/yellow] {source.name}: MP3 source, pass --allow-mp3 to convert"
+        )
+        return None
+    if suffix in AIFF_SUFFIXES and source.with_suffix(".aiff") == source:
+        console.print(f"[yellow]SKIPPED[/yellow] {source.name}: already AIFF")
+        return None
+
+    output = resolve_collision(source.with_suffix(".aiff"), source)
+    if not convert_to_aiff(source, output):
+        output.unlink(missing_ok=True)
+        console.print(f"[red]FAILED[/red] {source.name}: ffmpeg could not convert it")
+        return None
+
+    verdict = verify_lossless(source, output)
+    if not verdict.ok:
+        output.unlink(missing_ok=True)
+        console.print(f"[red]FAILED[/red] {source.name}: not lossless — {verdict.reason}")
+        return None
+
+    write_tags(output, track, artwork_path)
+
+    problem = _aiff_is_readable(output)
+    if problem:
+        # The output stays for inspection; deleting it would hide a reproducible bug.
+        console.print(f"[red]FAILED[/red] {source.name}: {problem}")
+        return None
+
+    if rename:
+        destination = target_path(MatchResult(output, track, 100.0, "confident"))
+        destination = resolve_collision(destination, output)
+        if destination != output:
+            output.rename(destination)
+            output = destination
+
+    if delete_source:
+        source.unlink()
+    return output
+
+
+def _record_paths(folder: Path, mappings: list[tuple[Path, Path]]) -> Path:
+    """Append each source -> output pair so superseded Rekordbox entries can be identified."""
+    path_map = folder / PATH_MAP_NAME
+    with path_map.open("a", encoding="utf-8") as handle:
+        for source, output in mappings:
+            handle.write(f"{source}\t{output}\n")
+    return path_map
+
+
 @app.command()
 def apply(
     targets: Optional[list[str]] = TARGETS_ARGUMENT,
     music_dir: Optional[Path] = MUSIC_DIR_OPTION,
     include_review: bool = typer.Option(False, help="Also apply the yellow 'review' band"),
     tags_only: bool = typer.Option(False, help="Write tags and artwork but do not rename"),
+    to_aiff: bool = typer.Option(False, "--to-aiff", help="Convert each file to AIFF first"),
+    delete_source: bool = typer.Option(
+        False,
+        "--delete-source",
+        help="With --to-aiff, remove the source once its AIFF is verified and readable",
+    ),
+    allow_mp3: bool = typer.Option(
+        False, "--allow-mp3", help="With --to-aiff, also convert MP3 sources (they inflate ~4.8x)"
+    ),
 ) -> None:
     """Apply the plan: embed artwork + metadata, then rename."""
+    if delete_source and not to_aiff:
+        raise SystemExit("--delete-source only means anything alongside --to-aiff.")
     playlist, folder = _split_targets(targets, music_dir)
     rows = _build_plan(playlist, folder)
     _render(rows)
@@ -273,31 +407,130 @@ def apply(
     actionable = [row for row in rows if row["confidence"] in allowed]
     if not actionable:
         raise SystemExit("Nothing to apply.")
+
+    root = _resolve_music_dir(folder) if to_aiff else None
+    if to_aiff and root is not None:
+        convertible = [
+            Path(row["_path"])
+            for row in actionable
+            if allow_mp3 or Path(row["_path"]).suffix.lower() != ".mp3"
+        ]
+        _preflight_space(convertible, root, delete_source)
+        if delete_source:
+            backup = ensure_backup(root)
+            console.print(f"Backup of the sources: [bold]{backup}[/bold]")
+
     console.print(f"\nApplying {len(actionable)} of {len(rows)} files…")
     applied = 0
+    mappings: list[tuple[Path, Path]] = []
     for row in actionable:
         source = Path(row["_path"])
         artwork_path = fetch_artwork(row["artwork"], settings.artwork_dir)
-        track = SpotifyTrack(
-            track_id="",
-            title=row["title"],
-            artists=[a.strip() for a in row["artist"].split(",") if a.strip()],
-            primary_artist_id="",
-            album=row["album"],
-            release_date=row["year"],
-            artwork_url=row["artwork"],
-            genres=[g.strip() for g in row["genre"].split(";") if g.strip()],
-        )
+        track = _track_from_row(row)
         try:
-            write_tags(source, track, artwork_path)
-            if not tags_only:
-                destination = resolve_collision(Path(row["_destination"]), source)
-                if destination != source:
-                    source.rename(destination)
+            if to_aiff:
+                output = _convert_one(
+                    source,
+                    track,
+                    artwork_path,
+                    allow_mp3=allow_mp3,
+                    delete_source=delete_source,
+                    rename=not tags_only,
+                )
+                if output is None:
+                    continue
+                mappings.append((source, output))
+            else:
+                write_tags(source, track, artwork_path)
+                if not tags_only:
+                    destination = resolve_collision(Path(row["_destination"]), source)
+                    if destination != source:
+                        source.rename(destination)
             applied += 1
         except Exception as error:  # noqa: BLE001 - report and keep going
             console.print(f"[red]FAILED[/red] {source.name}: {error}")
+    if mappings and root is not None:
+        console.print(f"Path mapping appended to {_record_paths(root, mappings)}")
     console.print(f"[green]Done: {applied} files updated.[/green]")
+
+
+@app.command()
+def split(
+    config_path: Optional[Path] = typer.Option(
+        None, "--config", "-c", help="Path to playlists.toml. Defaults to the repo root."
+    ),
+    music_dir: Optional[Path] = MUSIC_DIR_OPTION,
+    dry: bool = typer.Option(False, "--dry", help="Preview every folder and copy; write nothing."),
+) -> None:
+    """Split the master playlist into sibling vibe folders."""
+    settings.require_credentials()
+    config = load_config(config_path) if config_path else load_config()
+    # config.master.folder is a bare folder name, not a path: resolve it against
+    # the library root (MUSIC_DIR's parent) so vibes land as its siblings.
+    default_master = settings.music_dir.parent / config.master.folder
+    master_dir = _resolve_music_dir(music_dir or default_master)
+
+    with SpotifyClient(
+        settings.spotify_client_id,
+        settings.spotify_client_secret,
+        settings.spotify_redirect_uri,
+        settings.token_cache_path,
+    ) as client:
+        report = validate_against_spotify(config, client)
+        master_tracks = [
+            build_track(raw)
+            for raw in client.playlist_tracks(config.master.playlist_id)
+            if raw.get("id")
+        ]
+
+    for failure in report.failures:
+        console.print(f"[red]Playlist did not resolve[/red]: {failure}")
+    for violation in report.violations:
+        console.print(f"[yellow]Not in master, cannot copy[/yellow]: {violation}")
+    if report.failures:
+        raise SystemExit("Fix the unresolvable playlists before splitting.")
+
+    result = run_split(
+        master_dir,
+        master_tracks,
+        selections_from_report(report),
+        dry_run=dry,
+    )
+    _render_split(result, dry)
+
+
+def _render_split(result, dry: bool) -> None:
+    """Render a SplitReport. The splitter returns data; rendering lives here."""
+    table = Table(title="Vibe split" + (" (dry run)" if dry else ""))
+    for column in ("folder", "copied", "missing", "orphans", "status"):
+        table.add_column(column)
+    for vibe in result.vibes:
+        status = "[red]refused[/red]" if vibe.refused else (
+            "[yellow]refreshed[/yellow]" if vibe.refreshed else "[green]ok[/green]"
+        )
+        table.add_row(
+            vibe.folder, str(len(vibe.copied)), str(len(vibe.missing)),
+            str(len(vibe.orphans)), status,
+        )
+    console.print(table)
+
+    for vibe in result.vibes:
+        if vibe.refusal:
+            console.print(f"[red]Refused[/red] {vibe.refusal}")
+        for orphan in vibe.orphans:
+            console.print(f"[yellow]Orphan (left in place)[/yellow] {vibe.folder}/{orphan.name}")
+
+    console.print(
+        f"\n{result.copied_total} copied  "
+        f"{len(result.master_only)} master-only  "
+        f"{len(result.unripped)} unripped  "
+        f"{len(result.owned_elsewhere)} owned elsewhere"
+    )
+    if result.report_path:
+        verb = 'would be written to' if dry else 'written to'
+        console.print(f'Unripped tracks {verb} {result.report_path}')
+    if dry:
+        console.print("[dim]Dry run — nothing was written.[/dim]")
 
 
 if __name__ == "__main__":

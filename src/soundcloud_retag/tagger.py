@@ -93,9 +93,23 @@ def target_path(result: MatchResult) -> Path:
     return result.path.with_name(filename)
 
 
+def _is_same_file(destination: Path, source: Path) -> bool:
+    """True when both paths name one file on disk.
+
+    macOS is case-insensitive, so renaming `one.wav` to `One.wav` finds the
+    destination already "existing" while the resolved strings still differ.
+    Comparing resolve() alone reads that as a collision and invents a
+    spurious ' (2)' suffix. samefile() compares inode identity instead.
+    """
+    try:
+        return destination.samefile(source)
+    except OSError:
+        return False
+
+
 def resolve_collision(destination: Path, source: Path) -> Path:
     """Never clobber: append ' (2)', ' (3)' … if the target name is taken."""
-    if not destination.exists() or destination.resolve() == source.resolve():
+    if not destination.exists() or _is_same_file(destination, source):
         return destination
     counter = 2
     while True:

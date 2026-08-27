@@ -1,10 +1,11 @@
 ---
 title: AIFF Pipeline and Playlist Splitting - Plan
 date: 2026-08-27
+planned: 2026-08-27
 type: feat
-status: requirements-only
+status: implementation-ready
 artifact_contract: ce-unified-plan/v1
-artifact_readiness: requirements-only
+artifact_readiness: implementation-ready
 product_contract_source: ce-brainstorm
 execution: code
 ---
@@ -183,8 +184,205 @@ Separately, the master playlist is worked as several overlapping vibe subsets. B
 ### Outstanding Questions
 
 - Q1. **RESOLVED 2026-08-27.** Rekordbox reads RIFF `LIST/INFO` on WAV and ignores the `id3 ` chunk regardless of casing. AIFF and FLAC both display fully; FLAC is excluded by the XDJ-700. Evidence is in the Problem Frame table; the five test files remain in `Documents/DRmare Music Converter/_rekordbox-test/`.
-- Q2. Re-run pruning. When a track is dropped from a vibe playlist and `retag split` runs again, the proposed default is to leave the file and report it as orphaned rather than delete it. Confirm before implementing deletion.
+- Q2. **Resolved as assumption (planning).** Re-run pruning leaves orphaned files in place and reports them. Deletion is not implemented. Chosen because the user was unavailable and leaving files is the reversible option.
 - Q3. Whether the 3,081 MP3s carry correct metadata or merely readable metadata. If the latter, retagging them is a follow-up rather than settled out of scope.
 - Q4. **Blocking any destructive run.** No `OP001.backup` exists on disk — the earlier claim that a 2.9GB rollback was retained is false. A backup must be taken before the first convert-and-delete run, and 2.3G must be found for it against 14Gi free.
-- Q5. Whether `playlists.toml` should hold a list of master entries rather than a single master, so OP002 does not force a schema change.
-- Q6. Whether `retag split` should run independently of conversion, so vibe folders are not blocked on Q1 resolving.
+- Q5. **Resolved as assumption (planning).** `playlists.toml` holds one master. A second set would need a schema change; deferred as YAGNI until OP002 exists.
+- Q6. **Resolved (planning).** `retag split` is decoupled from conversion and copies whatever tagged audio is in the master folder, WAV or AIFF. This lets splitting run before the library is converted.
+
+---
+
+## Planning Contract
+
+**Product Contract preservation:** unchanged. Planning added no requirements and altered no R-IDs. Q2, Q5 and Q6 moved from open to resolved-as-assumption; Q1 was resolved by test before planning began.
+
+### Key Technical Decisions
+
+- **KTD1. Conversion lives in a new `convert.py`, not in `tagger.py`.** Tagging and transcoding are separate concerns with separate failure modes, and conversion needs `ffmpeg` subprocess handling that tagging does not. `tagger.py` stays the module that writes frames.
+
+- **KTD2. AIFF tagging routes through `mutagen.aiff.AIFF`, mirroring the existing `WAVE` branch.** (session-settled: user-directed — chosen over repaired WAV: cover art cannot exist in a RIFF container.) `tagger._open_id3` currently sends any non-`.wav` suffix to bare `ID3(path)`; on an AIFF that raises `ID3NoHeaderError` and the fallback `tags.save(path)` writes an ID3v2 header at byte 0, overwriting `FORM` and producing an unplayable file. Reproduced during review.
+
+- **KTD3. Verification compares an audio-only PCM hash plus the stream format triple.** `ffmpeg -f md5 -` alone is unsound twice over: with embedded cover art it hashes a multi-stream mux whose interleave is unstable (four runs, four hashes), and the md5 muxer normalises to `pcm_s16le`, so a 24-bit source silently truncated to 16-bit returns a matching hash. Pinning to `-map 0:a -c:a pcm_s16le` fixes the first; comparing `sample_fmt`, `sample_rate` and `channels` via `ffprobe` fixes the second.
+
+- **KTD4. `retag split` is decoupled from conversion.** It copies whatever tagged audio sits in the master folder, WAV or AIFF. Coupling them would block vibe folders on a conversion the user may not have run yet, and the user is currently DJing on WAV.
+
+- **KTD5. TOML parsing uses stdlib `tomllib`.** Python is already pinned to `>=3.11` in `pyproject.toml`, where `tomllib` is stdlib. No new dependency.
+
+- **KTD6. Destructive steps are opt-in per run, and the source is never deleted by default.** Conversion writes the AIFF, verifies it, tags it, and leaves the source in place unless `--delete-source` is passed. The plan's own Q4 records that no backup exists; a non-deleting default means a mistake costs disk, not music.
+
+- **KTD7. The wrapper's `--dry` becomes a pass-through flag, not a subcommand rewrite.** It currently rewrites any `--dry` invocation to `plan`, which makes `retag split --dry` unreachable — verified by running it. Each subcommand gains its own `--dry` option instead.
+
+### Assumptions
+
+- Vibe playlists are subsets of the master. A vibe track absent from the master is a config error, reported and skipped, not an implicit addition. Three HOUSE tracks currently hit this.
+- Re-running `split` leaves orphaned files in place and reports them (Q2).
+- `playlists.toml` holds exactly one master (Q5).
+- `ffmpeg` and `ffprobe` are on `PATH`. Both verified present at `/usr/local/bin/`.
+
+---
+
+## Implementation Units
+
+### U1. AIFF branch in the tagger
+
+- **Goal:** `write_tags` can tag an AIFF without corrupting it.
+- **Requirements:** R5
+- **Dependencies:** none
+- **Files:** modify `src/soundcloud_retag/tagger.py`; test `tests/test_tagger.py`
+- **Approach:** Add an `.aiff`/`.aif` branch to `_open_id3` returning `(container.tags, container)` from `mutagen.aiff.AIFF`, calling `add_tags()` when tags are absent — the same shape as the existing `WAVE` branch. The existing `update_to_v23()` and `container.save(v2_version=3)` tail then applies unchanged.
+- **Execution note:** Start from a failing test that tags a real AIFF and reopens it. The current bare-`ID3` path fails by producing a file `ffprobe` rejects, so the red is observable at the container level, not just the frame level.
+- **Patterns to follow:** the `.wav` branch in `tagger._open_id3` (lines 33-37).
+- **Test scenarios:**
+  - Tagging an AIFF then reloading it returns ID3 version `(2, 3, 0)` with `TPE1`, `TALB`, `TCON` and one `APIC` frame intact.
+  - `ffprobe` reports a valid `aiff` container and an attached picture stream after tagging.
+  - Tagging a WAV still round-trips as before — the existing branch is unaffected.
+  - Tagging an AIFF that already carries tags overwrites rather than duplicating frames.
+- **Verification:** an AIFF tagged by `write_tags` opens cleanly in mutagen and `ffprobe`, and carries all five frame types.
+
+### U2. Lossless conversion with verification
+
+- **Goal:** convert an audio file to AIFF and prove the audio is unchanged.
+- **Requirements:** R6, R8, R9
+- **Dependencies:** none
+- **Files:** create `src/soundcloud_retag/convert.py`; test `tests/test_convert.py`
+- **Approach:** `convert_to_aiff(source) -> Path` shells out to `ffmpeg -map_metadata -1 -c:a pcm_s16be`. `verify_lossless(source, output) -> VerifyResult` compares (a) the audio-only PCM hash from `ffmpeg -map 0:a -c:a pcm_s16le -f md5 -` on both sides and (b) the `sample_fmt`/`sample_rate`/`channels` triple from `ffprobe`. Both must pass. `probe_stream(path)` wraps the `ffprobe` call. Return structured results rather than raising, so the caller decides what to do with a failure.
+- **Execution note:** Write the bit-depth-truncation test first — it is the case the naive `-f md5 -` recipe passes incorrectly, so it must fail before the format comparison is added.
+- **Patterns to follow:** `tagger.fetch_artwork` for the return-`None`-on-failure convention.
+- **Test scenarios:**
+  - A 16-bit/48kHz WAV converts to AIFF and verification passes with matching hashes.
+  - A synthesised 24-bit source converted to 16-bit output **fails** verification on the format triple, even though the PCM hashes match.
+  - A source carrying embedded cover art verifies deterministically across repeated runs.
+  - A FLAC source converts and verifies.
+  - An MP3 source converts and verifies, confirming the decode is bit-exact.
+  - A truncated or corrupt output fails verification rather than raising.
+  - Missing `ffmpeg` produces a clear error naming the binary.
+- **Verification:** all seven scenarios pass; the 24-bit case is the load-bearing one.
+
+### U3. Preflight safety checks
+
+- **Goal:** refuse to start work that would exhaust the disk or run without a rollback.
+- **Requirements:** R1, R2, R3
+- **Dependencies:** none
+- **Files:** create `src/soundcloud_retag/safety.py`; test `tests/test_safety.py`
+- **Approach:** `estimate_bytes(paths, factor)` sums sizes against a growth factor (1.0 for WAV to AIFF, ~4.8 for MP3 to AIFF). `check_free_space(target, needed)` uses `shutil.disk_usage` and abort below `needed` plus a 10% margin. `ensure_backup(folder)` copies to `<folder>.backup` when absent and returns its path, skipping when one exists. The data volume currently holds 14-19Gi free at 96-97% capacity, so this is a live constraint.
+- **Patterns to follow:** `cli._resolve_music_dir` for the `SystemExit` message style.
+- **Test scenarios:**
+  - Estimating WAV-to-AIFF returns approximately the input size; MP3-to-AIFF returns roughly 4.8x.
+  - A needed size above available space aborts with a message naming both figures.
+  - A needed size just under available space, but inside the margin, also aborts.
+  - `ensure_backup` on a folder with no existing backup creates one containing every file.
+  - `ensure_backup` on a folder with an existing backup returns the path without recopying.
+- **Verification:** an under-provisioned target aborts before any file is written.
+
+### U4. Wire conversion into `apply`
+
+- **Goal:** `retag apply --to-aiff` converts, verifies, tags, renames and records the path mapping.
+- **Requirements:** R4, R7, R8, R10, R11, R12
+- **Dependencies:** U1, U2, U3
+- **Files:** modify `src/soundcloud_retag/cli.py`; test `tests/test_cli_apply.py`
+- **Approach:** Add `--to-aiff`, `--delete-source` (default off per KTD6) and `--allow-mp3` to `apply`. Per file: preflight, convert, verify, tag via the existing `write_tags`, reopen to confirm readability, rename via the existing `target_path`/`resolve_collision`, then delete the source only when both verification and readability passed and `--delete-source` was given. Append each `source -> output` pair to `<folder>/.retag-paths.tsv` so superseded Rekordbox entries can be identified. MP3 input is skipped unless `--allow-mp3`.
+- **Execution note:** The failure paths matter more than the happy path here — write the "verification fails, source survives" test before the conversion is wired in.
+- **Patterns to follow:** the existing per-row loop in `cli.apply` (lines 276-299), including its per-file `except` that reports and continues.
+- **Test scenarios:**
+  - A confident match converts, tags and renames to `<title>.aiff`.
+  - Verification failure leaves the source present, writes no output, and reports the file.
+  - A tag-write failure after successful verification leaves the source present.
+  - `--delete-source` omitted leaves both files; passed, removes only verified sources.
+  - MP3 input is skipped without `--allow-mp3` and converted with it.
+  - The path-mapping file contains one line per converted file.
+  - Review-band and unmatched rows are untouched, preserving current behaviour.
+- **Verification:** a run over a scratch copy produces tagged AIFFs, an intact source set, and a complete mapping file.
+
+### U5. `playlists.toml` loading and validation
+
+- **Goal:** parse the split config and prove every playlist resolves before any file moves.
+- **Requirements:** R13, R14, R15
+- **Dependencies:** none
+- **Files:** create `src/soundcloud_retag/playlists.py`; test `tests/test_playlists.py`
+- **Approach:** `load_config(path) -> SplitConfig` parses with `tomllib` into Pydantic models (`MasterEntry`, `VibeEntry`). `validate_against_spotify(config, client)` fetches every playlist, confirms each resolves, and computes the per-vibe subset difference. Return the non-subset track list rather than raising, so the caller can report and continue.
+- **Patterns to follow:** `config.Settings` for the Pydantic style; `cli._load_playlist` for client usage.
+- **Test scenarios:**
+  - A well-formed file parses into one master and five vibes.
+  - A missing `url` or `folder` key fails with a message naming the offending entry.
+  - A vibe folder name duplicating another vibe's is rejected.
+  - An unresolvable playlist URL is reported, naming which entry failed.
+  - Vibe tracks absent from the master are returned as a subset violation, not an exception.
+- **Verification:** the real `playlists.toml` parses and reports exactly the three known non-subset HOUSE tracks.
+
+### U6. The `split` command
+
+- **Goal:** copy tagged master files into sibling vibe folders.
+- **Requirements:** R16, R17, R18, R19
+- **Dependencies:** U5
+- **Files:** create `src/soundcloud_retag/splitter.py`; modify `src/soundcloud_retag/cli.py`; test `tests/test_splitter.py`
+- **Approach:** New `split` Typer command reading `playlists.toml`. Validate config, check destination collisions and free space, match each vibe's tracks to files in the master folder using the existing `matching.match_files`, and copy. Reuse the master run's match map rather than re-matching by title — `build_filename` discards the artist, so titles alone are ambiguous where they repeat. Refuse any destination that exists, is non-empty, and lacks a `.retag-split` marker; write that marker on success.
+- **Execution note:** The collision refusal is the destructive-risk surface. Test it against a populated fixture folder before the copy path exists.
+- **Patterns to follow:** `matching.match_files` for the matching contract; `cli.apply` for command structure.
+- **Test scenarios:**
+  - Five vibes produce five sibling folders holding the expected counts.
+  - A track in two vibes is copied into both.
+  - A master track in no vibe stays only in the master folder.
+  - An existing non-empty destination without a marker aborts and names the folder.
+  - An existing destination with a marker is refreshed rather than refused.
+  - A vibe track with no local file is reported, not fabricated.
+  - Orphaned files from a previous run are reported and left in place.
+- **Verification:** running against a scratch master reproduces the 106/41/16/12/10/8 shape with no writes outside the vibe folders.
+
+### U7. Wrapper support for `split` and per-subcommand `--dry`
+
+- **Goal:** `retag split` and `retag split --dry` reach the split command.
+- **Requirements:** R22, R23, R24
+- **Dependencies:** U6
+- **Files:** modify `retag`; test `tests/test_wrapper.sh`
+- **Approach:** Add `split` to the subcommand allowlist at line 60. Replace the `--dry`-rewrites-to-`plan` block (lines 67-81) with pass-through: keep `--dry` in the argument list and let each subcommand accept it. `apply --dry` becomes a preview inside `apply` rather than a redirect to `plan`, preserving the current safe-by-default behaviour without the rewrite.
+- **Execution note:** Characterise the current wrapper behaviour first — `retag split` today exits with `Not a directory: split` because `split` falls through as a positional folder argument.
+- **Patterns to follow:** the existing `case` block at lines 59-65.
+- **Test scenarios:**
+  - `retag split --dry` reaches `split` with dry mode set.
+  - `retag apply --dry` previews without writing.
+  - `retag` with no subcommand still defaults to `plan`.
+  - `retag --help` still passes through untouched.
+  - Apply-only flags no longer need stripping.
+- **Verification:** all five invocations reach the intended command.
+
+### U8. Unripped-track reporting
+
+- **Goal:** report what still needs ripping, without false positives.
+- **Requirements:** R20, R21
+- **Dependencies:** U6
+- **Files:** modify `src/soundcloud_retag/splitter.py`; test `tests/test_reporting.py`
+- **Approach:** Invert the match map to find playlist tracks that claimed no file. Before reporting one as unripped, search the whole `Documents/DRmare Music Converter/` tree — 3,081 MP3s live outside the master folder, so a master-folder-only check would report tracks the user already owns. Write `<master>/unripped.tsv` with artist, title and Spotify URL; list tracks found elsewhere separately as already-owned.
+- **Patterns to follow:** `matching.collect_audio_files` for the recursive walk.
+- **Test scenarios:**
+  - A playlist track with no file anywhere is reported as unripped with its Spotify URL.
+  - A playlist track present only as an MP3 elsewhere is reported as already-owned, not unripped.
+  - A fully-ripped playlist writes an empty report and exits zero.
+  - The report is valid TSV with one header row.
+- **Verification:** against the live library the report separates genuinely-missing tracks from ones held elsewhere.
+
+---
+
+## Verification Contract
+
+| Gate | Command | Passes when |
+|---|---|---|
+| Lint | `ruff check src tests` | no findings |
+| Unit tests | `pytest` | all pass |
+| Conversion soundness | `pytest tests/test_convert.py` | the 24-bit truncation case fails verification |
+| Wrapper routing | `bash tests/test_wrapper.sh` | all five invocations reach the intended command |
+| Scratch-copy end-to-end | `retag apply --to-aiff -d <scratch>` | AIFFs tagged and readable; sources intact |
+| No live mutation | `git status` in the library folder is irrelevant; `OP001/` file count unchanged | the live library is untouched by this branch |
+
+`pytest` is a new dev dependency; add it to `pyproject.toml` under an optional `dev` extra.
+
+---
+
+## Definition of Done
+
+- All eight units land with their test scenarios implemented and passing.
+- `tests/` exists and `pytest` runs green from a clean checkout.
+- `retag split --dry` and `retag apply --dry` both reach their commands.
+- Conversion refuses to delete a source unless verification and readability both passed **and** `--delete-source` was given.
+- Free-space and backup preflights abort before any write when unsatisfied.
+- `OP001/` is unmodified by this branch — the live run is a separate, user-initiated step.
+- `playlists.toml` validates and reports the three known non-subset HOUSE tracks.
