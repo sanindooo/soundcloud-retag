@@ -1,6 +1,7 @@
 """CLI: preview the rename/retag plan, then apply it."""
 
 import csv
+from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -318,6 +319,29 @@ def _preflight_space(
     check_free_space(folder, needed)
 
 
+FAILURE_LOG_NAME = "retag-failures.log"
+
+#: Set for the duration of a run so every failure path can reach the same log.
+_failure_log: Path | None = None
+_failure_count = 0
+
+
+def _fail(source: Path, reason: str) -> None:
+    """Report a failure to the console and append it to the run's log.
+
+    Failures used to exist only in terminal scrollback, so a run that skipped
+    five files left no record of which, or why.
+    """
+    global _failure_count
+    _failure_count += 1
+    console.print(f"[red]FAILED[/red] {source.name}: {reason}")
+    if _failure_log is None:
+        return
+    stamp = datetime.now().isoformat(timespec="seconds")
+    with _failure_log.open("a", encoding="utf-8") as handle:
+        handle.write(f"{stamp}\t{source}\t{reason}\n")
+
+
 def _convert_one(
     source: Path,
     track: SpotifyTrack,
@@ -352,17 +376,18 @@ def _convert_one(
     # path as the output, so the file is overwritten and then unlinked.
     output = resolve_collision(source.with_suffix(".aiff"), None)
     if output.exists() and output.samefile(source):
-        console.print(f"[red]FAILED[/red] {source.name}: output would overwrite the source")
+        _fail(source, "output would overwrite the source")
         return None
-    if not convert_to_aiff(source, output):
+    converted = convert_to_aiff(source, output)
+    if not converted:
         output.unlink(missing_ok=True)
-        console.print(f"[red]FAILED[/red] {source.name}: ffmpeg could not convert it")
+        _fail(source, f"ffmpeg could not convert it — {converted.error}")
         return None
 
     verdict = verify_lossless(source, output)
     if not verdict.ok:
         output.unlink(missing_ok=True)
-        console.print(f"[red]FAILED[/red] {source.name}: not lossless — {verdict.reason}")
+        _fail(source, f"not lossless — {verdict.reason}")
         return None
 
     write_tags(output, track, artwork_path)
@@ -370,7 +395,7 @@ def _convert_one(
     problem = _aiff_is_readable(output)
     if problem:
         # The output stays for inspection; deleting it would hide a reproducible bug.
-        console.print(f"[red]FAILED[/red] {source.name}: {problem}")
+        _fail(source, problem)
         return None
 
     if rename:
@@ -456,6 +481,10 @@ def apply(
         elif delete_source:
             console.print("[yellow]Skipping backup[/yellow] — you asked for --skip-backup.")
 
+    global _failure_log, _failure_count
+    _failure_log = (root or _resolve_music_dir(folder)) / FAILURE_LOG_NAME
+    _failure_count = 0
+
     console.print(f"\nApplying {len(actionable)} of {len(rows)} files…")
     applied = 0
     mappings: list[tuple[Path, Path]] = []
@@ -488,10 +517,16 @@ def apply(
                         source.rename(destination)
             applied += 1
         except Exception as error:  # noqa: BLE001 - report and keep going
-            console.print(f"[red]FAILED[/red] {source.name}: {error}")
+            _fail(source, str(error))
     if mappings and root is not None:
         console.print(f"Path mapping appended to {root / PATH_MAP_NAME}")
     console.print(f"[green]Done: {applied} files updated.[/green]")
+    if _failure_count:
+        console.print(
+            f"[red]{_failure_count} failed[/red] — reasons appended to {_failure_log}\n"
+            f"[dim]Re-running is safe: the sources are untouched and no .aiff was left "
+            f"behind for them.[/dim]"
+        )
 
 
 @app.command()

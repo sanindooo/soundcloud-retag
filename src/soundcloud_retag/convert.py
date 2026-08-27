@@ -35,6 +35,18 @@ class StreamInfo:
 
 
 @dataclass(frozen=True)
+class ConvertResult:
+    """Whether the transcode succeeded, and ffmpeg's own error if it did not."""
+
+    ok: bool
+    error: str
+
+    def __bool__(self) -> bool:
+        """Truthy on success, so existing `if not convert_to_aiff(...)` reads naturally."""
+        return self.ok
+
+
+@dataclass(frozen=True)
 class VerifyResult:
     """A verdict, never an exception: callers may delete the source, so failure must be explicit."""
 
@@ -84,7 +96,7 @@ def require_binaries() -> None:
     _require(FFPROBE)
 
 
-def convert_to_aiff(source: Path, destination: Path) -> bool:
+def convert_to_aiff(source: Path, destination: Path) -> "ConvertResult":
     """Transcode to 16-bit big-endian PCM AIFF, dropping metadata so tags are rewritten clean.
 
     Writes to a `.part` staging name and renames only on success. A killed
@@ -109,9 +121,12 @@ def convert_to_aiff(source: Path, destination: Path) -> bool:
     )
     if result.returncode != 0:
         staging.unlink(missing_ok=True)
-        return False
+        # Carry ffmpeg's own words back. Reporting only "could not convert it"
+        # made five transient failures indistinguishable from corrupt files.
+        detail = result.stderr.strip().splitlines()
+        return ConvertResult(False, detail[-1] if detail else f"ffmpeg exit {result.returncode}")
     os.replace(staging, destination)
-    return True
+    return ConvertResult(True, "")
 
 
 def probe_stream(path: Path) -> StreamInfo | None:
