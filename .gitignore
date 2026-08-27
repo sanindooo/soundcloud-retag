@@ -4,7 +4,7 @@ __pycache__/
 *.pyc
 .cache/
 artwork/
-plans/
+/plans/
 .ruff_cache/
 .pytest_cache/
 *.egg-info/
