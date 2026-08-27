@@ -135,7 +135,9 @@ def inspect_destination(destination: Path) -> str | None:
         return None
     if not destination.is_dir():
         return f"{destination.name} exists and is not a folder ({destination})"
-    entries = list(destination.iterdir())
+    # Finder writes .DS_Store into any folder the user opens, so a folder holding
+    # only that is empty for our purposes; counting it would refuse our own folders.
+    entries = [e for e in destination.iterdir() if e.name != ".DS_Store"]
     if not entries or (destination / MARKER_NAME).is_file():
         return None
     return (
@@ -263,13 +265,15 @@ def run_split(
     for split, sources in plans:
         if not dry_run:
             split.destination.mkdir(parents=True, exist_ok=True)
+            # Mark before copying. A split killed mid-copy would otherwise leave a
+            # non-empty unmarked folder that the next run refuses as "the user's",
+            # deadlocking the tool against its own leftovers.
+            _write_marker(split.destination)
         for source in sources:
             target = split.destination / source.name
             if not dry_run:
                 shutil.copy2(source, target)
             split.copied.append(target)
-        if not dry_run:
-            _write_marker(split.destination)
 
     _report_unripped(report, master_tracks, vibes)
     return report

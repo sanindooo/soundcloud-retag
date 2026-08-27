@@ -107,9 +107,17 @@ def _is_same_file(destination: Path, source: Path) -> bool:
         return False
 
 
-def resolve_collision(destination: Path, source: Path) -> Path:
-    """Never clobber: append ' (2)', ' (3)' … if the target name is taken."""
-    if not destination.exists() or _is_same_file(destination, source):
+def resolve_collision(destination: Path, source: Path | None) -> Path:
+    """Never clobber: append ' (2)', ' (3)' … if the target name is taken.
+
+    `source` is the file allowed to already occupy `destination` — a rename onto
+    itself is not a collision. Pass None when there is no such exemption, as when
+    resolving a *new* output path: granting the exemption there would hand back
+    the source's own path and authorise overwriting the input.
+    """
+    if not destination.exists():
+        return destination
+    if source is not None and _is_same_file(destination, source):
         return destination
     counter = 2
     while True:

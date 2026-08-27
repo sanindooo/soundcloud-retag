@@ -6,6 +6,7 @@ checks exist to fail loudly and early rather than leave a half-converted
 library with no way back.
 """
 
+import os
 import shutil
 from pathlib import Path
 
@@ -55,7 +56,15 @@ def ensure_backup(folder: Path) -> Path:
     backup = folder.with_name(folder.name + ".backup")
     if backup.exists():
         return backup
-    shutil.copytree(folder, backup)
+
+    # Copy into a staging name first. A run killed mid-copytree would otherwise
+    # leave a partial <folder>.backup that the next run trusts as a complete
+    # rollback — the one failure mode a backup exists to prevent.
+    staging = folder.with_name(folder.name + ".backup.partial")
+    if staging.exists():
+        shutil.rmtree(staging)
+    shutil.copytree(folder, staging)
+    os.replace(staging, backup)
     return backup
 
 

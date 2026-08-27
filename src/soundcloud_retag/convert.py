@@ -9,6 +9,7 @@ IDENTICALLY. A caller that trusts that hash deletes the user's only full-depth c
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -39,6 +40,8 @@ class VerifyResult:
 
     ok: bool
     reason: str
+    audio_md5: str | None = None
+    """The verified source hash, so callers can re-check the file after tagging."""
 
 
 def _require(binary: str) -> None:
@@ -48,24 +51,67 @@ def _require(binary: str) -> None:
         )
 
 
+#: ffmpeg on a ~28MB file takes well under a second; ten minutes means it hung.
+SUBPROCESS_TIMEOUT = 600
+
+
 def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, capture_output=True, text=True, check=False)
+    """Run a binary with no stdin and a hard timeout.
+
+    ffmpeg reads stdin when it thinks a file might be interactive, so an
+    unattended run could block forever; DEVNULL closes that. A timeout is
+    reported as a normal non-zero result so callers clean up rather than
+    seeing an exception escape from what they treat as a verdict.
+    """
+    try:
+        return subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=SUBPROCESS_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            args, returncode=124, stdout="", stderr=f"timed out after {SUBPROCESS_TIMEOUT}s"
+        )
+
+
+def require_binaries() -> None:
+    """Assert both binaries exist, so callers can fail before doing expensive work."""
+    _require(FFMPEG)
+    _require(FFPROBE)
 
 
 def convert_to_aiff(source: Path, destination: Path) -> bool:
-    """Transcode to 16-bit big-endian PCM AIFF, dropping metadata so tags are rewritten clean."""
+    """Transcode to 16-bit big-endian PCM AIFF, dropping metadata so tags are rewritten clean.
+
+    Writes to a `.part` staging name and renames only on success. A killed
+    ffmpeg would otherwise leave a truncated file at the real destination,
+    which a later run would treat as a finished conversion. `.part` is not in
+    naming.AUDIO_EXTENSIONS, so a leftover is invisible to file collection.
+    """
     _require(FFMPEG)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = destination.with_name(destination.name + ".part")
     result = _run(
         [
             FFMPEG, "-v", "error", "-y",
             "-i", str(source),
             "-map_metadata", "-1",
             "-c:a", "pcm_s16be",
-            str(destination),
+            # The staging name ends .part, so ffmpeg cannot infer the container
+            # from the extension the way it does for a real .aiff path.
+            "-f", "aiff",
+            str(staging),
         ]
     )
-    return result.returncode == 0
+    if result.returncode != 0:
+        staging.unlink(missing_ok=True)
+        return False
+    os.replace(staging, destination)
+    return True
 
 
 def probe_stream(path: Path) -> StreamInfo | None:

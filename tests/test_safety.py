@@ -107,3 +107,45 @@ def test_ensure_backup_does_not_recopy_existing_backup(tmp_path: Path):
     assert marker.stat().st_mtime == original_mtime
     assert marker.read_bytes() == b"x" * 1000  # untouched by the later mutation
     assert not (second / "new_track.wav").exists()  # new file never copied over
+
+
+def test_partial_backup_is_not_accepted_as_the_rollback(tmp_path, monkeypatch):
+    """A run killed mid-copy must not leave a partial backup the next run trusts.
+
+    ensure_backup stages into <folder>.backup.partial and renames only on
+    success, so an interrupted copy leaves the staging name — not a
+    half-populated <folder>.backup that looks complete.
+    """
+    folder = tmp_path / "music"
+    folder.mkdir()
+    (folder / "a.wav").write_bytes(b"a")
+    (folder / "b.wav").write_bytes(b"b")
+
+    real_copytree = shutil.copytree
+
+    def die_midway(src, dst, *args, **kwargs):
+        real_copytree(src, dst, *args, **kwargs)
+        raise KeyboardInterrupt("killed mid-copy")
+
+    monkeypatch.setattr(shutil, "copytree", die_midway)
+    with pytest.raises(KeyboardInterrupt):
+        ensure_backup(folder)
+
+    assert not (tmp_path / "music.backup").exists(), (
+        "an interrupted copy must not leave a backup that looks complete"
+    )
+
+
+def test_stale_partial_backup_is_discarded_and_retried(tmp_path):
+    """Leftover staging from a previous kill must be rebuilt, not reused."""
+    folder = tmp_path / "music"
+    folder.mkdir()
+    (folder / "a.wav").write_bytes(b"a")
+    stale = tmp_path / "music.backup.partial"
+    stale.mkdir()
+    (stale / "junk.wav").write_bytes(b"stale")
+
+    backup = ensure_backup(folder)
+
+    assert {p.name for p in backup.iterdir()} == {"a.wav"}
+    assert not stale.exists()

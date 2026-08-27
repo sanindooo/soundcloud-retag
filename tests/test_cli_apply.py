@@ -272,3 +272,52 @@ def test_delete_source_without_to_aiff_is_refused(
 
     assert result.exit_code != 0
     assert source.exists()
+
+
+def test_unreadable_tagged_aiff_keeps_the_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The readability gate is half of what authorises deleting the user's only copy.
+
+    verify_lossless proves the PCM survived the transcode; this proves the file
+    still opens after tags were written. Without a test, hardcoding the check to
+    pass left the whole suite green, so the gate could regress silently and take
+    the source with it.
+    """
+    folder = tmp_path / "music"
+    folder.mkdir()
+    source = _wav(folder, "track.wav")
+    _plan(monkeypatch, [_row(source, "Track")])
+    monkeypatch.setattr(cli, "_aiff_is_readable", lambda path: "no longer probes as audio")
+
+    result = _run(folder, "--to-aiff", "--delete-source")
+
+    assert result.exit_code == 0
+    assert source.exists(), "source must survive when the tagged AIFF is unreadable"
+    # macOS is case-insensitive, so Path.exists() cannot tell "Track.aiff" from
+    # the un-renamed "track.aiff". Compare the real directory listing instead.
+    names = {entry.name for entry in folder.iterdir()}
+    assert "Track.aiff" not in names, "unreadable output must not be renamed into place"
+    assert "track.aiff" in names, "the failed output is kept for inspection, not deleted"
+
+
+def test_case_variant_aiff_source_is_never_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source already in AIFF must be skipped whatever the extension's case.
+
+    `source.with_suffix(".aiff") == source` is a string compare, so "Vibe.AIFF"
+    slipped past the guard; resolve_collision then handed back the source's own
+    inode as the conversion output, and --delete-source removed the only copy.
+    Reproduced as a total loss before this guard existed.
+    """
+    folder = tmp_path / "music"
+    folder.mkdir()
+    source = _sine(folder / "Vibe.AIFF", "-c:a", "pcm_s16be")
+    _plan(monkeypatch, [_row(source, "Vibe")])
+
+    result = _run(folder, "--to-aiff", "--delete-source")
+
+    assert result.exit_code == 0
+    assert source.exists(), "an already-AIFF source must never be consumed"
+    assert {p.name for p in folder.iterdir()} == {"Vibe.AIFF"}

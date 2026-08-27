@@ -13,7 +13,7 @@ from rich.table import Table
 
 from .auth import get_user_token
 from .config import settings
-from .convert import convert_to_aiff, probe_stream, verify_lossless
+from .convert import convert_to_aiff, probe_stream, require_binaries, verify_lossless
 from .genre import GenreResolver
 from .llm_genre import LLMGenreResolver
 from .matching import MatchResult, SpotifyTrack, build_track, collect_audio_files, match_files
@@ -310,8 +310,9 @@ def _preflight_space(actionable_sources: list[Path], folder: Path, delete_source
     needed = estimate_bytes(lossless, LOSSLESS_GROWTH_FACTOR)
     needed += estimate_bytes(mp3s, MP3_GROWTH_FACTOR)
     if delete_source:
-        # ensure_backup copies the sources before anything is removed; that copy needs room too.
-        needed += estimate_bytes(actionable_sources, LOSSLESS_GROWTH_FACTOR)
+        # ensure_backup copies the entire folder before anything is removed, not just
+        # the files this run touches, so sizing it off the actionable subset under-counts.
+        needed += estimate_bytes([p for p in folder.rglob("*") if p.is_file()], 1.0)
     check_free_space(folder, needed)
 
 
@@ -336,11 +337,21 @@ def _convert_one(
             f"[yellow]SKIPPED[/yellow] {source.name}: MP3 source, pass --allow-mp3 to convert"
         )
         return None
-    if suffix in AIFF_SUFFIXES and source.with_suffix(".aiff") == source:
+    # Skip on the suffix alone. Comparing `source.with_suffix(".aiff") == source`
+    # is a string compare, so a case variant like "Vibe.AIFF" slipped through and
+    # then resolved its own inode as the conversion output.
+    if suffix in AIFF_SUFFIXES:
         console.print(f"[yellow]SKIPPED[/yellow] {source.name}: already AIFF")
         return None
 
-    output = resolve_collision(source.with_suffix(".aiff"), source)
+    # Do NOT pass `source` as resolve_collision's same-file exemption. That
+    # exemption means "a case-only rename onto itself is fine", which is true for
+    # a rename and catastrophic for a conversion: it hands back the source's own
+    # path as the output, so the file is overwritten and then unlinked.
+    output = resolve_collision(source.with_suffix(".aiff"), None)
+    if output.exists() and output.samefile(source):
+        console.print(f"[red]FAILED[/red] {source.name}: output would overwrite the source")
+        return None
     if not convert_to_aiff(source, output):
         output.unlink(missing_ok=True)
         console.print(f"[red]FAILED[/red] {source.name}: ffmpeg could not convert it")
@@ -387,6 +398,7 @@ def apply(
     music_dir: Optional[Path] = MUSIC_DIR_OPTION,
     include_review: bool = typer.Option(False, help="Also apply the yellow 'review' band"),
     tags_only: bool = typer.Option(False, help="Write tags and artwork but do not rename"),
+    dry: bool = typer.Option(False, "--dry", help="Preview the plan; write nothing."),
     to_aiff: bool = typer.Option(False, "--to-aiff", help="Convert each file to AIFF first"),
     delete_source: bool = typer.Option(
         False,
@@ -405,6 +417,12 @@ def apply(
     _render(rows)
     allowed = {"confident"} | ({"review"} if include_review else set())
     actionable = [row for row in rows if row["confidence"] in allowed]
+    if dry:
+        console.print(
+            f"\n[dim]Dry run — {len(actionable)} of {len(rows)} files would be updated. "
+            f"Nothing was written.[/dim]"
+        )
+        return
     if not actionable:
         raise SystemExit("Nothing to apply.")
 
@@ -415,6 +433,8 @@ def apply(
             for row in actionable
             if allow_mp3 or Path(row["_path"]).suffix.lower() != ".mp3"
         ]
+        # Fail on a missing binary before copying gigabytes we would only discard.
+        require_binaries()
         _preflight_space(convertible, root, delete_source)
         if delete_source:
             backup = ensure_backup(root)
@@ -439,6 +459,10 @@ def apply(
                 )
                 if output is None:
                     continue
+                # Append per file: the map is what identifies superseded Rekordbox
+                # entries, and writing it only at the end loses it on interruption.
+                if root is not None:
+                    _record_paths(root, [(source, output)])
                 mappings.append((source, output))
             else:
                 write_tags(source, track, artwork_path)
@@ -450,7 +474,7 @@ def apply(
         except Exception as error:  # noqa: BLE001 - report and keep going
             console.print(f"[red]FAILED[/red] {source.name}: {error}")
     if mappings and root is not None:
-        console.print(f"Path mapping appended to {_record_paths(root, mappings)}")
+        console.print(f"Path mapping appended to {root / PATH_MAP_NAME}")
     console.print(f"[green]Done: {applied} files updated.[/green]")
 
 

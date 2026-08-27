@@ -37,6 +37,23 @@ check "-n is an alias for --dry"         "apply --dry"        apply -n
 check "login ignores --dry"              "login"              login --dry
 check "apply keeps its own flags"        "apply --include-review --dry" apply --include-review --dry
 
+# Routing assertions above only prove which argv the wrapper BUILDS. They said
+# nothing about whether the command accepts it, so `retag apply --dry` shipped
+# routing correctly to a command with no --dry option and died on a usage error.
+echo
+echo "flags the wrapper forwards are actually accepted:"
+accepts() {
+  local subcommand="$1" flag="$2"
+  if ./retag "$subcommand" --help 2>/dev/null | tr -d '\n' | tr -s ' ' | grep -q -- "$flag"; then
+    echo "  ok    $subcommand accepts $flag"
+  else
+    echo "  FAIL  $subcommand does NOT accept $flag, but the wrapper forwards it"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+accepts apply --dry
+accepts split --dry
+
 if [ "$FAILURES" -eq 0 ]; then
   echo "all wrapper routing tests passed"
 else
