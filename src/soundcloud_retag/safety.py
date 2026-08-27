@@ -8,6 +8,7 @@ library with no way back.
 
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 #: Extra headroom required above the raw estimate, so a run doesn't land
@@ -63,9 +64,32 @@ def ensure_backup(folder: Path) -> Path:
     staging = folder.with_name(folder.name + ".backup.partial")
     if staging.exists():
         shutil.rmtree(staging)
-    shutil.copytree(folder, staging)
+    _clone_or_copy(folder, staging)
     os.replace(staging, backup)
     return backup
+
+
+def _clone_or_copy(source: Path, destination: Path) -> None:
+    """Prefer an APFS clone; fall back to a byte copy elsewhere.
+
+    shutil.copytree does real byte copies — measured at under 3 MB/s against
+    this library, so a 4.5GB backup took ~25 minutes with no output and read as
+    a hang. `cp -c` asks APFS for copy-on-write clones instead: near-instant,
+    and it costs no extra space until one side is modified. Since the backup is
+    only ever read, that space is never spent.
+    """
+    result = subprocess.run(
+        ["cp", "-Rc", str(source), str(destination)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return
+    # Not APFS, or cp lacks -c: correctness matters more than speed.
+    if destination.exists():
+        shutil.rmtree(destination)
+    shutil.copytree(source, destination)
 
 
 def _human(num_bytes: int) -> str:

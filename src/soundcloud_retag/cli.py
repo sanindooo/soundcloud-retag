@@ -303,13 +303,15 @@ def _aiff_is_readable(path: Path) -> str:
     return ""
 
 
-def _preflight_space(actionable_sources: list[Path], folder: Path, delete_source: bool) -> None:
+def _preflight_space(
+    actionable_sources: list[Path], folder: Path, delete_source: bool, skip_backup: bool = False
+) -> None:
     """Refuse to start a conversion that cannot fit, rather than half-fill the volume."""
     mp3s = [p for p in actionable_sources if p.suffix.lower() == ".mp3"]
     lossless = [p for p in actionable_sources if p.suffix.lower() != ".mp3"]
     needed = estimate_bytes(lossless, LOSSLESS_GROWTH_FACTOR)
     needed += estimate_bytes(mp3s, MP3_GROWTH_FACTOR)
-    if delete_source:
+    if delete_source and not skip_backup:
         # ensure_backup copies the entire folder before anything is removed, not just
         # the files this run touches, so sizing it off the actionable subset under-counts.
         needed += estimate_bytes([p for p in folder.rglob("*") if p.is_file()], 1.0)
@@ -399,6 +401,9 @@ def apply(
     include_review: bool = typer.Option(False, help="Also apply the yellow 'review' band"),
     tags_only: bool = typer.Option(False, help="Write tags and artwork but do not rename"),
     dry: bool = typer.Option(False, "--dry", help="Preview the plan; write nothing."),
+    skip_backup: bool = typer.Option(
+        False, "--skip-backup", help="Don't copy the folder first. Only if you already have one."
+    ),
     to_aiff: bool = typer.Option(False, "--to-aiff", help="Convert each file to AIFF first"),
     delete_source: bool = typer.Option(
         False,
@@ -435,10 +440,21 @@ def apply(
         ]
         # Fail on a missing binary before copying gigabytes we would only discard.
         require_binaries()
-        _preflight_space(convertible, root, delete_source)
-        if delete_source:
+        _preflight_space(convertible, root, delete_source, skip_backup)
+        if delete_source and not skip_backup:
+            existing = root.with_name(root.name + ".backup")
+            if not existing.exists():
+                size = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+                # copytree gives no progress, so without this the run looks hung
+                # for minutes before the first "Applying" line appears.
+                console.print(
+                    f"Backing up {size / 1e9:.1f}GB to {existing} — this takes a few "
+                    f"minutes and prints nothing while it runs…"
+                )
             backup = ensure_backup(root)
             console.print(f"Backup of the sources: [bold]{backup}[/bold]")
+        elif delete_source:
+            console.print("[yellow]Skipping backup[/yellow] — you asked for --skip-backup.")
 
     console.print(f"\nApplying {len(actionable)} of {len(rows)} files…")
     applied = 0

@@ -121,13 +121,15 @@ def test_partial_backup_is_not_accepted_as_the_rollback(tmp_path, monkeypatch):
     (folder / "a.wav").write_bytes(b"a")
     (folder / "b.wav").write_bytes(b"b")
 
-    real_copytree = shutil.copytree
+    from soundcloud_retag import safety
 
-    def die_midway(src, dst, *args, **kwargs):
-        real_copytree(src, dst, *args, **kwargs)
+    real_clone = safety._clone_or_copy
+
+    def die_midway(src, dst):
+        real_clone(src, dst)
         raise KeyboardInterrupt("killed mid-copy")
 
-    monkeypatch.setattr(shutil, "copytree", die_midway)
+    monkeypatch.setattr(safety, "_clone_or_copy", die_midway)
     with pytest.raises(KeyboardInterrupt):
         ensure_backup(folder)
 
