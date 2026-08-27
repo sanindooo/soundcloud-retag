@@ -5,7 +5,9 @@
 #   retag                       dry run (safe default)
 #   retag --dry <link>          dry run
 #   retag apply <link>          apply for real
-#   retag apply <link> --dry    downgraded to a dry run
+#   retag apply <link> --dry    preview the apply, write nothing
+#   retag split                 split the master playlist into vibe folders
+#   retag split --dry           preview the split, write nothing
 set -euo pipefail
 
 # Resolve symlinks so the wrapper works when linked onto PATH.
@@ -57,31 +59,33 @@ done
 SUBCOMMAND=""
 if [ ${#PASSTHROUGH[@]} -gt 0 ]; then
   case "${PASSTHROUGH[0]}" in
-    plan|apply|login)
+    plan|apply|login|split)
       SUBCOMMAND="${PASSTHROUGH[0]}"
       PASSTHROUGH=(${PASSTHROUGH[@]+"${PASSTHROUGH[@]:1}"})
       ;;
   esac
 fi
 
+# No subcommand at all: default to the safe dry run.
+if [ -z "$SUBCOMMAND" ]; then
+  SUBCOMMAND="plan"
+fi
+
+# --dry is a per-subcommand preview flag, not a rewrite to `plan`. The old
+# rewrite made `retag split --dry` unreachable: `split` fell through as a
+# positional folder argument and `plan` died with "Not a directory: split".
 if [ "$DRY_RUN" -eq 1 ]; then
-  # --dry always wins, even over an explicit `apply`.
-  if [ "$SUBCOMMAND" = "apply" ]; then
-    echo "--dry given: previewing instead of applying." >&2
-  fi
-  SUBCOMMAND="plan"
-  # Drop apply-only flags that `plan` does not accept.
-  FILTERED=()
-  for arg in ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}; do
-    case "$arg" in
-      --include-review|--tags-only) ;;
-      *) FILTERED+=("$arg") ;;
-    esac
-  done
-  PASSTHROUGH=(${FILTERED[@]+"${FILTERED[@]}"})
-elif [ -z "$SUBCOMMAND" ]; then
-  # No subcommand at all: default to the safe dry run.
-  SUBCOMMAND="plan"
+  case "$SUBCOMMAND" in
+    apply|split) PASSTHROUGH+=(--dry) ;;
+    plan) ;;  # plan is already a dry run; the flag would be redundant
+    login) echo "--dry has no meaning for login; ignoring." >&2 ;;
+  esac
+fi
+
+# Test hook: print the resolved argv instead of running it.
+if [ -n "${RETAG_DRY_ECHO:-}" ]; then
+  echo "$SUBCOMMAND" ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}
+  exit 0
 fi
 
 exec "$VENV_DIR/bin/retag" "$SUBCOMMAND" ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}
