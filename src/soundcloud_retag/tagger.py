@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 
 import httpx
+from mutagen.aiff import AIFF
 from mutagen.id3 import APIC, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, ID3NoHeaderError
 from mutagen.wave import WAVE
 
@@ -32,6 +33,14 @@ def _open_id3(path: Path) -> tuple[ID3, object]:
     """WAV keeps ID3 in a RIFF chunk; mutagen's WAVE handles that for us."""
     if path.suffix.lower() in {".wav", ".wave"}:
         container = WAVE(path)
+        if container.tags is None:
+            container.add_tags()
+        return container.tags, container
+    # AIFF is the same story: ID3 lives in an "ID3 " chunk inside the FORM
+    # container. Bare ID3(path).save() would write the tag at byte 0, clobbering
+    # the FORM header and leaving a file no decoder will open.
+    if path.suffix.lower() in {".aiff", ".aif"}:
+        container = AIFF(path)
         if container.tags is None:
             container.add_tags()
         return container.tags, container
