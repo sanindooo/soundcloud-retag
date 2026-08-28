@@ -123,6 +123,8 @@ skipped, but an interrupted one may produce `track (2).aiff`. Let a run finish.
 | `retag` | Bash wrapper; bootstraps the venv, routes subcommands |
 | `playlists.toml` | Master + vibe playlists (gitignored) |
 | `.env` | Credentials and defaults (gitignored) |
+| `docs/solutions/` | documented solutions to past problems, by category with YAML frontmatter (`module`, `tags`, `problem_type`) — relevant when debugging in a documented area |
+| `CONCEPTS.md` | shared domain vocabulary: master playlist, vibe, split, confidence band, orphan |
 
 ## Verifying a change
 
