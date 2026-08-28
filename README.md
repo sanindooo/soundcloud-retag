@@ -1,59 +1,118 @@
-# soundcloud-retag
+# retag
 
-Renames and retags local audio rips using a **Spotify playlist as the source of truth**.
+Renames, retags and converts local audio rips using a **Spotify playlist as the
+source of truth** — then splits that playlist into "vibe" folders.
 
-Built for `~/Documents/DRmare Music Converter/`, where DRmare writes files as
-`<uploader>_<title>.wav` with **no embedded tags at all** — no artist, no genre, no artwork.
+Built for `DRmare Music Converter` output, where files land as
+`<uploader>_<title>.wav` with no embedded tags at all.
 
 ## What it does
 
-For each local file it finds the matching Spotify track and then:
+For each local file it finds the matching Spotify track, then:
 
-- renames to `Artist - Title.wav`
-- embeds artist, title, album, year
-- embeds **genre** (Spotify stores genre on the *artist*, not the track, so this is
-  the primary artist's genres — that's the ceiling of what Spotify can give)
-- embeds **front-cover artwork** (640px, from the album object)
+- **renames** it to the song title (`1999.aiff`) — the artist lives in the tag,
+  not the filename
+- **embeds** artist, album, year, genre, and 640px front-cover artwork as ID3v2.3
+- **converts to AIFF**, verified bit-for-bit lossless, because Rekordbox cannot
+  read ID3 tags inside a WAV
+- **splits** the master playlist into sibling vibe folders from a config file
 
 It handles the mess DRmare leaves behind: duplicated artist prefixes
-(`Oppidan_Oppidan - DARWIN`), label/channel prefixes (`bitbird_Chopsoe - NOTHING`),
+(`Oppidan_Oppidan - DARWIN`), label prefixes (`bitbird_Chopsoe - NOTHING`),
 decorative Unicode uploader names (`𝗰 𝗹 𝗶 𝗽 𝗽 . 𝗮 𝗿 𝘁` → `clipp.art`), and
 characters DRmare replaced to make the name legal (`w_` was `w/`).
 
+## Why AIFF
+
+Rekordbox reads a WAV's RIFF `LIST/INFO` chunk and **ignores the ID3 chunk
+entirely** — so tags written correctly are simply invisible, and WAV has no field
+for cover art at all. Confirmed by controlled test, not inference.
+
+AIFF holds the same PCM (conversion is verified byte-identical, not just
+"lossless in theory") and displays everything. FLAC also works in Rekordbox but
+**will not load on an XDJ-700**, so AIFF is the safe default.
+
 ## Setup
 
-Add your Spotify keys to `.env`, then just run `retag`. The `retag` wrapper
-bootstraps its own virtualenv on first run and is symlinked onto your PATH,
-so it works from any directory.
+You need **Python 3.11+**, **ffmpeg** (`brew install ffmpeg`), and a free
+[Spotify app](https://developer.spotify.com/dashboard).
+
+1. `cp .env.example .env` and fill in `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET`
+2. Add `http://127.0.0.1:8888/callback` to your Spotify app's Redirect URIs
+   (Spotify rejects `localhost` — it must be the literal IP)
+3. Set `MUSIC_DIR` to your library folder
+4. Optionally add `ANTHROPIC_API_KEY` for genre classification
+5. `./retag login` — opens a browser once, then caches a refresh token
+
+Symlink it onto your PATH so it works from anywhere:
+
+```bash
+ln -s "$PWD/retag" ~/.local/bin/retag
+```
+
+The wrapper bootstraps its own virtualenv on first run.
 
 ## Commands
 
 ```bash
-retag                                    # dry run against the .env default playlist
-retag --dry <playlist-link>              # dry run
-retag apply <playlist-link>              # apply for real
-retag apply <playlist-link> --dry        # downgraded to a dry run, safely
-
-retag apply <link> --include-review      # also apply the yellow band
-retag apply <link> --tags-only           # tag + artwork, leave filenames alone
-retag --dry <link> -d "/other/folder"    # point at a different folder
+retag apply --dry                      # preview; writes nothing
+retag apply                            # rename + tag in place
+retag apply --to-aiff                  # convert to AIFF as well
+retag apply --to-aiff --delete-source  # …and remove the originals (takes a backup first)
+retag split --dry                      # preview the vibe split
+retag split                            # copy into vibe folders
 ```
 
-`--dry` (aliases: `--dry-run`, `-n`) always wins, even over an explicit `apply`,
-and apply-only flags are dropped when it downgrades the command. Running `retag`
-with no subcommand is a dry run too — you cannot mutate files by accident.
+Pass a playlist URL and/or a folder in either order; each falls back to `.env`.
 
-The playlist can be a share link, a `spotify:` URI, or a bare ID. Precedence:
-**argument > `SPOTIFY_PLAYLIST_URL` in .env > interactive prompt.** So you can keep
-a default in `.env` and still override it by pasting a different link on the call.
+```bash
+retag apply "https://open.spotify.com/playlist/XXXX" "~/Music/Other" --dry
+```
 
-`plan` colour-codes by match confidence: green = confident, yellow = review, red = no match.
+Useful flags: `--include-review` (apply the yellow band too), `--tags-only`
+(don't rename), `--allow-mp3` (convert MP3s, ~4.8x the size), `--skip-backup`.
 
-## Notes
+## Splitting into vibe folders
 
-- **Playlist must be public.** Client Credentials cannot read private playlists.
-  "Anyone with the link" is enough. No redirect URI is used at runtime.
-- **No BPM or key.** Spotify removed `audio-features` for apps created after
-  27 Nov 2024. rekordbox already analyses those locally.
-- Renames never clobber: a taken name gets ` (2)` appended.
-- Non-track items in a playlist (radio show episodes, mixes) will not match. Expected.
+Copy `playlists.toml.example` to `playlists.toml` and add your playlists:
+
+```toml
+[master]
+url    = "https://open.spotify.com/playlist/XXXX"
+folder = "OP001"
+
+[[vibe]]
+url    = "https://open.spotify.com/playlist/YYYY"
+folder = "OP001 HOUSE"
+```
+
+Vibes must be **subsets of the master** — a track only in a vibe was never
+downloaded, so it's reported and skipped. Folders are created as siblings of the
+master, and the tool **refuses to write into a folder it didn't create**, so it
+can't mix a split into one you curated by hand.
+
+## Two things that will bite you
+
+**Don't keep your library in iCloud Drive.** If it's under `~/Documents` or
+`~/Desktop` with sync on, macOS evicts files and reads fail with
+`Operation timed out`. Worse, Rekordbox can fail to load a track *mid-set*.
+Move it to `~/Music/`, or right-click → **Keep Downloaded**.
+
+**Renaming orphans your Rekordbox collection.** Rekordbox indexes by path, so
+after converting you must remove those tracks and re-add the folder — a refresh
+isn't enough, and cue points don't survive. Convert *before* you cue a set, not
+after. `.retag-paths.tsv` maps old paths to new.
+
+## Using it with Claude Code
+
+`CLAUDE.md` in this repo tells an agent how to drive the tool, so you can say
+what you want in plain language — "convert these to AIFF but keep the originals",
+"preview the split" — and it maps that to the right command, including the
+safety rules about when *not* to run something.
+
+## Development
+
+```bash
+.venv/bin/python -m pytest -q     # 66 tests
+bash tests/test_wrapper.sh        # wrapper routing
+```

@@ -1,0 +1,136 @@
+# retag — operating guide for agents
+
+A CLI that uses a **Spotify playlist as the source of truth** to rename and retag
+local audio rips, convert them to AIFF, and split a master playlist into
+"vibe" subfolders.
+
+When someone describes what they want in plain language, map it to the commands
+below and run it. Ask only when a choice is genuinely destructive or ambiguous.
+
+---
+
+## Safety rules — these are not negotiable
+
+1. **Always dry-run first.** `--dry` on any command previews and writes nothing.
+   Show the user the preview before doing the real thing, unless they explicitly
+   said to skip it.
+2. **`--delete-source` removes the user's audio files.** Only pass it when the
+   user asked for it in this conversation. It is off by default; leaving it off
+   costs disk, not music.
+3. **Never run `apply` while the user is DJing from that folder.** Renaming
+   orphans their Rekordbox entries and takes their cue points with it.
+4. **Check free space before a conversion or split.** The tool aborts on its own,
+   but say the number first — these libraries are gigabytes and the volume is
+   often near capacity.
+5. **Never `git push` or open a PR** unless asked.
+
+---
+
+## What the user says → what to run
+
+| They say | Run |
+|---|---|
+| "what would this do", "preview", "check" | `retag apply --dry` |
+| "fix the names/tags", "retag these" | `retag apply` |
+| "convert to AIFF", "Rekordbox can't see my tags" | `retag apply --to-aiff` |
+| "…and delete the originals" | add `--delete-source` |
+| "I already have a backup" | add `--skip-backup` |
+| "split into my vibe folders" | `retag split` |
+| "preview the split" | `retag split --dry` |
+| "use this playlist instead" | pass the Spotify URL as an argument |
+| "do it to this other folder" | pass the folder path, or `-d "<path>"` |
+| "it's saying not authorised" | `retag login` |
+
+Playlist and folder can be given in either order; each falls back to `.env`.
+
+```bash
+retag apply "https://open.spotify.com/playlist/XXXX" "~/Music/Other Folder" --dry
+```
+
+---
+
+## Pointing it at a different folder or library
+
+Three levels, in order of how permanent the change is:
+
+**One-off run.** Pass the folder positionally or with `-d`:
+```bash
+retag apply --dry -d "~/Music/Tech House Sets"
+```
+
+**A different split config.** `playlists.toml` is read from the repo root by
+default; `--config` overrides it. One file per library:
+```bash
+retag split --config ~/configs/techno.toml --dry
+```
+
+**A new default.** Edit `MUSIC_DIR` and `SPOTIFY_PLAYLIST_URL` in `.env`.
+
+The split's vibe folders are always created as **siblings of the master folder**,
+named by the `folder` value in `playlists.toml`.
+
+---
+
+## Known gotchas — check these before diagnosing anything else
+
+**iCloud eviction is the most common cause of a failed run.** If the library
+lives under `~/Documents` or `~/Desktop` with iCloud sync on, macOS evicts files
+and reading one raises `ETIMEDOUT` (errno 60). Check first:
+
+```bash
+python3 -c "
+import os,glob,sys
+D=0x40000000
+f=glob.glob(sys.argv[1]+'/*')
+print(sum(1 for x in f if os.stat(x).st_flags & D), 'of', len(f), 'evicted')
+" "<folder>"
+```
+
+Fix: Finder → right-click the folder → **Download Now**, then **Keep Downloaded**.
+Better: move the library to `~/Music/`, which is not synced.
+
+**Rekordbox cannot read ID3 tags inside a WAV.** It reads the RIFF `LIST/INFO`
+chunk and ignores the `id3 ` chunk entirely, regardless of chunk-id case. WAV has
+no field for cover art at all. This is confirmed by controlled test, not
+inference — see `docs/solutions/integration-issues/rekordbox-wav-id3-tag-visibility.md`.
+**AIFF is the fix.** FLAC also works in Rekordbox but will not load on an XDJ-700.
+
+**Renaming orphans Rekordbox entries.** Rekordbox indexes by absolute path. After
+any rename or conversion the user must remove those tracks from their collection
+and re-add the folder — a refresh is not enough. `.retag-paths.tsv` in the folder
+maps old paths to new.
+
+**A failed conversion is often transient.** Failures are appended to
+`retag-failures.log` with ffmpeg's own error. Re-running is safe: sources are
+untouched and no `.aiff` is left behind for a failed file. Try once more before
+concluding a file is broken.
+
+**Re-running a conversion is not resumable yet.** A file already converted is
+skipped, but an interrupted one may produce `track (2).aiff`. Let a run finish.
+
+---
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `src/soundcloud_retag/cli.py` | Typer commands: `login`, `plan`, `apply`, `split` |
+| `src/soundcloud_retag/convert.py` | AIFF transcode + losslessness verification |
+| `src/soundcloud_retag/splitter.py` | Vibe-folder splitting and unripped reporting |
+| `src/soundcloud_retag/playlists.py` | `playlists.toml` parsing and validation |
+| `src/soundcloud_retag/safety.py` | Free-space and backup preflight |
+| `src/soundcloud_retag/matching.py` | Fuzzy match of local files to Spotify tracks |
+| `retag` | Bash wrapper; bootstraps the venv, routes subcommands |
+| `playlists.toml` | Master + vibe playlists (gitignored) |
+| `.env` | Credentials and defaults (gitignored) |
+
+## Verifying a change
+
+```bash
+.venv/bin/python -m pytest -q     # 66 tests
+bash tests/test_wrapper.sh        # wrapper routing
+.venv/bin/python -m ruff check src tests
+```
+
+`ruff` reports ~18 pre-existing findings in `cli.py`, `auth.py`, `llm_genre.py`
+and `matching.py`. Do not fix them incidentally; do not add new ones.
