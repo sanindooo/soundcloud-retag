@@ -287,5 +287,8 @@ Concretely, before shipping any check whose verdict authorises a destructive act
    (`VerifyResult` at `src/soundcloud_retag/convert.py:49-56`), so that "could not check" can never
    be confused at the call site with "checked and fine."
 
+Related: `docs/solutions/logic-errors/case-insensitive-samefile-data-loss.md` — the other way this
+same conversion path could destroy a source.
+
 Related: `docs/solutions/integration-issues/rekordbox-wav-id3-tag-visibility.md` — why the conversion
 to AIFF exists at all.

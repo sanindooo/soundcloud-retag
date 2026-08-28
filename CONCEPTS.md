@@ -43,6 +43,13 @@ elsewhere is already owned and must not be reported as needing a re-download.
 **Orphan** — a file sitting in a vibe folder whose playlist no longer lists it. Orphans are
 reported and never deleted; removing a track from a playlist is not consent to delete audio.
 
+**Dataless file** — a file whose contents the operating system has evicted to cloud storage,
+leaving the path, size and metadata intact but the bytes absent. It is indistinguishable from
+a local file until something reads it, at which point the read blocks while the contents are
+fetched and fails with a timeout if that stalls. The state is transient in both directions:
+reading a file materialises it, and the system may evict it again minutes later, so a check
+for it is only true for the instant it ran.
+
 ## Ownership
 
 **Split marker** — a hidden file written into a vibe folder to record that this tool created
