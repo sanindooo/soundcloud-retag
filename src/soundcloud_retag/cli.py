@@ -20,7 +20,7 @@ from .llm_genre import LLMGenreResolver
 from .matching import MatchResult, SpotifyTrack, build_track, collect_audio_files, match_files
 from .playlists import load_config, validate_against_spotify
 from .safety import check_free_space, ensure_backup, estimate_bytes
-from .splitter import run_split, selections_from_report
+from .splitter import is_dataless, run_split, selections_from_report
 from .spotify import SpotifyClient, extract_playlist_id
 from .tagger import fetch_artwork, resolve_collision, target_path, write_tags
 
@@ -565,6 +565,15 @@ def split(
     if report.failures:
         raise SystemExit("Fix the unresolvable playlists before splitting.")
 
+    evicted = [p for p in master_dir.iterdir() if p.is_file() and is_dataless(p)]
+    if evicted and not dry:
+        console.print(
+            f"[yellow]{len(evicted)} of the files in {master_dir.name} are evicted to "
+            f"iCloud[/yellow] and must download before they can be copied. Expect this to "
+            f"be slow, and some to time out. Right-click the folder in Finder and choose "
+            f'"Download Now", or move the library out of iCloud Drive.'
+        )
+
     result = run_split(
         master_dir,
         master_tracks,
@@ -577,7 +586,7 @@ def split(
 def _render_split(result, dry: bool) -> None:
     """Render a SplitReport. The splitter returns data; rendering lives here."""
     table = Table(title="Vibe split" + (" (dry run)" if dry else ""))
-    for column in ("folder", "copied", "missing", "orphans", "status"):
+    for column in ("folder", "copied", "missing", "orphans", "failed", "status"):
         table.add_column(column)
     for vibe in result.vibes:
         status = "[red]refused[/red]" if vibe.refused else (
@@ -585,13 +594,15 @@ def _render_split(result, dry: bool) -> None:
         )
         table.add_row(
             vibe.folder, str(len(vibe.copied)), str(len(vibe.missing)),
-            str(len(vibe.orphans)), status,
+            str(len(vibe.orphans)), str(len(vibe.failures)), status,
         )
     console.print(table)
 
     for vibe in result.vibes:
         if vibe.refusal:
             console.print(f"[red]Refused[/red] {vibe.refusal}")
+        for failure in vibe.failures:
+            console.print(f"[red]Could not copy[/red] {failure.source.name}: {failure.reason}")
         for orphan in vibe.orphans:
             console.print(f"[yellow]Orphan (left in place)[/yellow] {vibe.folder}/{orphan.name}")
 

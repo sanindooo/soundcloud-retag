@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from soundcloud_retag.matching import SpotifyTrack
+from soundcloud_retag import splitter
 from soundcloud_retag.splitter import (
     MARKER_NAME,
     REPORT_NAME,
@@ -287,3 +288,35 @@ def test_the_report_is_valid_tsv_with_exactly_one_header_row(library: Path):
     assert len(rows) == 3
     assert all(len(row) == 3 for row in rows)
     assert sum(1 for row in rows if row[0] == "artist") == 1
+
+
+def test_an_unreadable_source_does_not_abort_the_whole_split(
+    library: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """One evicted file must not take down a multi-gigabyte split.
+
+    A source macOS has evicted to iCloud raises ETIMEDOUT from copy2 while it
+    tries to fetch it. That crashed the run with a traceback partway through a
+    vibe, losing the copies already made and every vibe still queued.
+    """
+    import errno
+    import shutil as shutil_module
+
+    tracks = rip(library, [0, 1, 2])
+    unreachable = write_audio(master_of(library), 1)
+    real_copy = shutil_module.copy2
+
+    def evicted(src, dst, *args, **kwargs):
+        if Path(src).name == unreachable.name:
+            raise OSError(errno.ETIMEDOUT, "Operation timed out")
+        return real_copy(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(splitter.shutil, "copy2", evicted)
+
+    report = run_split(master_of(library), tracks, [vibe("OP001 HOUSE", [0, 1, 2])])
+
+    split = report.vibes[0]
+    assert len(split.copied) == 2, "the reachable files still copy"
+    assert len(split.failures) == 1
+    assert "iCloud" in split.failures[0].reason, "names the cloud cause, not a bare errno"
+    assert unreachable.name not in audio_names(split.destination), "no stub left behind"

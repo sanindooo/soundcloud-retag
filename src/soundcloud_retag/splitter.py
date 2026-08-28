@@ -17,6 +17,8 @@ them, and so the tests can assert on them without parsing terminal output.
 """
 
 import csv
+import errno
+import os
 import shutil
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -58,6 +60,35 @@ class TrackReport:
     found_at: Path | None = None
 
 
+SF_DATALESS = 0x40000000
+
+
+def is_dataless(path: Path) -> bool:
+    """True when macOS has evicted the file's contents to iCloud.
+
+    Reading one blocks while it downloads and fails with ETIMEDOUT when that
+    stalls — a very different problem from a corrupt or missing file.
+    """
+    try:
+        return bool(os.stat(path).st_flags & SF_DATALESS)
+    except OSError:
+        return False
+
+
+def _explain(error: OSError) -> str:
+    if error.errno == errno.ETIMEDOUT:
+        return "timed out fetching from iCloud — the file is evicted, not local"
+    return str(error.strerror or error)
+
+
+@dataclass
+class CopyFailure:
+    """A source that could not be copied, and why."""
+
+    source: Path
+    reason: str
+
+
 @dataclass
 class VibeSplit:
     """What happened (or would happen) for one vibe folder."""
@@ -67,6 +98,7 @@ class VibeSplit:
     copied: list[Path] = field(default_factory=list)
     missing: list[TrackReport] = field(default_factory=list)
     orphans: list[Path] = field(default_factory=list)
+    failures: list["CopyFailure"] = field(default_factory=list)
     refusal: str | None = None
     refreshed: bool = False
 
@@ -272,7 +304,15 @@ def run_split(
         for source in sources:
             target = split.destination / source.name
             if not dry_run:
-                shutil.copy2(source, target)
+                try:
+                    shutil.copy2(source, target)
+                except OSError as error:
+                    # A cloud-evicted source raises ETIMEDOUT here while macOS
+                    # tries to fetch it. One unreachable file must not abort a
+                    # multi-gigabyte split that has already copied real work.
+                    target.unlink(missing_ok=True)
+                    split.failures.append(CopyFailure(source, _explain(error)))
+                    continue
             split.copied.append(target)
 
     _report_unripped(report, master_tracks, vibes)
