@@ -19,9 +19,9 @@ from soundcloud_retag.playlists import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REAL_CONFIG = REPO_ROOT / "playlists.toml"
 
-MASTER_ID = "33AUOKzlryOc8U2NQ2ZuIC"
-HOUSE_ID = "3yC0VuBSzX8Z1EiHH3bnCK"
-DANCY_ID = "6ByRTnQAjxTyOJR03uKhpS"
+MASTER_ID = "0MasterPlaylistIdAAAAA"
+HOUSE_ID = "0VibeHousePlaylistAAAA"
+DANCY_ID = "0VibeDancyPlaylistAAAA"
 
 # The three tracks the user's HOUSE playlist holds but the master does not, so
 # they were never downloaded and can never be copied.
@@ -33,27 +33,27 @@ KNOWN_NON_SUBSET = [
 
 WELL_FORMED = """
 [master]
-url    = "https://open.spotify.com/playlist/33AUOKzlryOc8U2NQ2ZuIC"
+url    = "https://open.spotify.com/playlist/0MasterPlaylistIdAAAAA"
 folder = "OP001"
 
 [[vibe]]
-url    = "https://open.spotify.com/playlist/3yC0VuBSzX8Z1EiHH3bnCK"
+url    = "https://open.spotify.com/playlist/0VibeHousePlaylistAAAA"
 folder = "OP001 HOUSE"
 
 [[vibe]]
-url    = "https://open.spotify.com/playlist/6ByRTnQAjxTyOJR03uKhpS"
+url    = "https://open.spotify.com/playlist/0VibeDancyPlaylistAAAA"
 folder = "OP001 DANCY"
 
 [[vibe]]
-url    = "https://open.spotify.com/playlist/1eW03JyJxfAKBufI6VK8WR"
+url    = "https://open.spotify.com/playlist/0VibeSweetPlaylistAAAA"
 folder = "OP001 SWEET"
 
 [[vibe]]
-url    = "https://open.spotify.com/playlist/1L6ifcmNaNodEKsAt8ho3m"
+url    = "https://open.spotify.com/playlist/0VibeHeavyPlaylistAAAA"
 folder = "OP001 HEAVY"
 
 [[vibe]]
-url    = "https://open.spotify.com/playlist/3KTX5bXSPM1grPnlt6OppH"
+url    = "https://open.spotify.com/playlist/0VibeWobblyPlaylistAAA"
 folder = "OP001 WOBBLY"
 """
 
@@ -151,7 +151,7 @@ def test_missing_folder_names_the_offending_entry(tmp_path: Path) -> None:
 
     message = str(excinfo.value)
     assert "[[vibe]] #4" in message
-    assert "1L6ifcmNaNodEKsAt8ho3m" in message  # named by its url, having no folder
+    assert "0VibeHeavyPlaylistAAAA" in message  # named by its url, having no folder
     assert "folder" in message
 
 
@@ -195,7 +195,7 @@ def test_folder_may_not_escape_the_library(tmp_path: Path) -> None:
 
 def test_unreadable_url_names_the_entry(tmp_path: Path) -> None:
     body = WELL_FORMED.replace(
-        "https://open.spotify.com/playlist/1eW03JyJxfAKBufI6VK8WR", "not-a-playlist"
+        "https://open.spotify.com/playlist/0VibeSweetPlaylistAAAA", "not-a-playlist"
     )
 
     with pytest.raises(ConfigError) as excinfo:
@@ -293,11 +293,11 @@ def test_a_relinked_id_is_not_a_false_violation(tmp_path: Path) -> None:
 def test_a_clean_split_validates(tmp_path: Path) -> None:
     body = """
 [master]
-url    = "https://open.spotify.com/playlist/33AUOKzlryOc8U2NQ2ZuIC"
+url    = "https://open.spotify.com/playlist/0MasterPlaylistIdAAAAA"
 folder = "OP001"
 
 [[vibe]]
-url    = "https://open.spotify.com/playlist/3yC0VuBSzX8Z1EiHH3bnCK"
+url    = "https://open.spotify.com/playlist/0VibeHousePlaylistAAAA"
 folder = "OP001 HOUSE"
 """
     config = load_config(write_config(tmp_path, body))
