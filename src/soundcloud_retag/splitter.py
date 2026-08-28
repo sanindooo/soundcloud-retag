@@ -96,6 +96,7 @@ class VibeSplit:
     folder: str
     destination: Path
     copied: list[Path] = field(default_factory=list)
+    unchanged: list[Path] = field(default_factory=list)
     missing: list[TrackReport] = field(default_factory=list)
     orphans: list[Path] = field(default_factory=list)
     failures: list["CopyFailure"] = field(default_factory=list)
@@ -176,6 +177,20 @@ def inspect_destination(destination: Path) -> str | None:
         f'"{destination.name}" already holds {len(entries)} item(s) and carries no '
         f"{MARKER_NAME} marker — refusing to mix a vibe split into it ({destination})"
     )
+
+
+def _already_copied(source: Path, target: Path) -> bool:
+    """True when `target` is already a copy of `source`.
+
+    Re-running a split otherwise rewrites every file, which on a cloud-synced
+    library means re-uploading gigabytes and triggering a fresh round of
+    eviction. Size plus mtime is what copy2 preserves, so it is the honest
+    comparison; hashing gigabytes to save a copy would cost more than the copy.
+    """
+    if not target.exists():
+        return False
+    src, dst = source.stat(), target.stat()
+    return src.st_size == dst.st_size and int(src.st_mtime) == int(dst.st_mtime)
 
 
 def find_orphans(destination: Path, expected: set[str]) -> list[Path]:
@@ -303,6 +318,9 @@ def run_split(
             _write_marker(split.destination)
         for source in sources:
             target = split.destination / source.name
+            if _already_copied(source, target):
+                split.unchanged.append(target)
+                continue
             if not dry_run:
                 try:
                     shutil.copy2(source, target)

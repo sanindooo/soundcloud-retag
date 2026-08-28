@@ -586,14 +586,14 @@ def split(
 def _render_split(result, dry: bool) -> None:
     """Render a SplitReport. The splitter returns data; rendering lives here."""
     table = Table(title="Vibe split" + (" (dry run)" if dry else ""))
-    for column in ("folder", "copied", "missing", "orphans", "failed", "status"):
+    for column in ("folder", "copied", "unchanged", "missing", "orphans", "failed", "status"):
         table.add_column(column)
     for vibe in result.vibes:
         status = "[red]refused[/red]" if vibe.refused else (
             "[yellow]refreshed[/yellow]" if vibe.refreshed else "[green]ok[/green]"
         )
         table.add_row(
-            vibe.folder, str(len(vibe.copied)), str(len(vibe.missing)),
+            vibe.folder, str(len(vibe.copied)), str(len(vibe.unchanged)), str(len(vibe.missing)),
             str(len(vibe.orphans)), str(len(vibe.failures)), status,
         )
     console.print(table)

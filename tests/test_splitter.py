@@ -185,7 +185,10 @@ def test_existing_destination_with_a_marker_is_refreshed(library: Path):
     split = report.vibes[0]
     assert split.refusal is None
     assert split.refreshed is True
-    assert len(split.copied) == 2
+    # The file already present is recognised, not rewritten: re-copying every
+    # file on each run means re-uploading gigabytes on a cloud-synced library.
+    assert len(split.copied) == 1
+    assert len(split.unchanged) == 1
     assert len(audio_names(destination)) == 2
 
 
@@ -320,3 +323,20 @@ def test_an_unreadable_source_does_not_abort_the_whole_split(
     assert len(split.failures) == 1
     assert "iCloud" in split.failures[0].reason, "names the cloud cause, not a bare errno"
     assert unreachable.name not in audio_names(split.destination), "no stub left behind"
+
+
+def test_a_second_run_copies_only_what_changed(library: Path):
+    """Adding a track to a vibe should copy that track, not the whole folder again."""
+    tracks = rip(library, [0, 1])
+    vibes = [vibe("OP001 HOUSE", [0, 1])]
+    first = run_split(master_of(library), tracks, vibes)
+    assert len(first.vibes[0].copied) == 2
+
+    # The user adds a third track to the master folder and the vibe playlist.
+    tracks = rip(library, [0, 1, 2])
+    second = run_split(master_of(library), tracks, [vibe("OP001 HOUSE", [0, 1, 2])])
+
+    split = second.vibes[0]
+    assert len(split.copied) == 1, "only the new track is copied"
+    assert len(split.unchanged) == 2, "the two already there are left alone"
+    assert len(audio_names(split.destination)) == 3
