@@ -21,6 +21,13 @@ each other freely; a track in several vibes is copied into each.
 per vibe. Splitting never moves or deletes: the master folder remains the complete set, and
 tracks belonging to no vibe stay there alone.
 
+**Losslessness verification** — the check that decides whether a converted file may replace
+its source. It is deliberately two mechanisms rather than one: a digest of the decoded audio
+alone, and a separate comparison of the stream's sample rate, channel count and bit depth.
+The second exists because the digest is taken at a fixed sample format and is therefore
+blind to a reduction in bit depth — a truncated file produces a matching digest. A source is
+never deleted on a digest alone.
+
 ## Match outcomes
 
 **Confidence band** — how strongly a local file matched a playlist track. Three bands:

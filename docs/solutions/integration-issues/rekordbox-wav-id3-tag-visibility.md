@@ -191,4 +191,6 @@ save. It was simply never the reason Rekordbox showed blanks.
 - Post-tag AIFF readability gate: `src/soundcloud_retag/cli.py:291-304`
 - `--to-aiff` flag and conversion flow: `src/soundcloud_retag/cli.py:377-410`,
   `src/soundcloud_retag/cli.py:432`
+- Why that verification needs two mechanisms, and why a bare `ffmpeg -f md5 -` would have
+  passed on a truncated file: `docs/solutions/best-practices/audio-losslessness-verification-pitfalls.md`
 - Related: `docs/solutions/integration-issues/spotify-web-api-february-2026-breaking-changes.md`
