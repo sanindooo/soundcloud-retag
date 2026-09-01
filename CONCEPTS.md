@@ -12,14 +12,33 @@ folder. Every local file is matched against it, and its tracks supply the canoni
 title, album, artwork and release year. A track's presence in the master is what makes it
 eligible to appear anywhere else.
 
-**Vibe** — a Spotify playlist holding a themed subset of a master, and the sibling folder
-produced from it. A vibe must be a strict subset: a track in a vibe but not in its master
-was never downloaded, so it cannot be copied and is reported instead. Vibes may overlap
-each other freely; a track in several vibes is copied into each.
+**Vibe** — a Spotify playlist holding a themed subset of a master, independent of how that
+subset is materialised. A vibe must be a subset without exception: a track in a vibe but not in its
+master was never downloaded, so it cannot be produced and is reported instead. Vibes may
+overlap each other freely, and a track may belong to as many as apply.
 
-**Split** — the process of copying a master folder's already-tagged files into one folder
-per vibe. Splitting never moves or deletes: the master folder remains the complete set, and
-tracks belonging to no vibe stay there alone.
+**Split** — the process of deriving one output per vibe from a master folder's already-tagged
+files. It has two realisations: a folder of copies, or a playlist of references. Splitting
+never moves or deletes in either form: the master remains the complete set, and tracks
+belonging to no vibe stay there alone. Choose the folder form when physical separation is
+the point, such as a stick carried to a venue; choose the playlist form when the consuming
+application identifies tracks by location, where copies become duplicate identities.
+
+**Playlist split** — the realisation of a split that writes one playlist file per vibe
+instead of copying audio. Each line is an absolute path into the single master folder, so a
+track in five vibes remains one file and one [[Collection entry]]. Absolute rather than
+relative because the consumer resolves each line against its own location-keyed index, not
+against wherever the playlist file sits. It claims no ownership of anything and so needs no
+[[Split marker]]: a playlist is not a container that could hold someone else's files, and
+regenerating it replaces it outright.
+
+**Collection entry** — the consuming DJ application's record of one track, keyed on its
+absolute path. Two paths holding identical bytes are two entries, each with its own
+waveform analysis and its own cue points; the application is not failing to notice they
+match, it is correctly reporting two files. A playlist line is a pointer to an entry, never
+a copy of one, so grouping tracks into playlists cannot duplicate them — only storing the
+same audio at a second path can. See [[Path map]] for what happens to an entry when the
+file underneath it is renamed.
 
 **Losslessness verification** — the check that decides whether a converted file may replace
 its source. It is deliberately two mechanisms rather than one: a digest of the decoded audio
@@ -45,15 +64,18 @@ reported and never deleted; removing a track from a playlist is not consent to d
 
 **Dataless file** — a file whose contents the operating system has evicted to cloud storage,
 leaving the path, size and metadata intact but the bytes absent. It is indistinguishable from
-a local file until something reads it, at which point the read blocks while the contents are
-fetched and fails with a timeout if that stalls. The state is transient in both directions:
-reading a file materialises it, and the system may evict it again minutes later, so a check
-for it is only true for the instant it ran.
+a local file until something reads it, at which point the read either blocks while the contents
+are fetched and fails with a timeout if that stalls, or — in a second mode — returns zero bytes
+and reports success. The silent form is the more dangerous: it raises nothing for error handling
+to catch, so only comparing the bytes delivered against the size promised reveals it. The state
+is transient in both directions: reading a file materialises it, and the system may evict it
+again minutes later, so a check for it is only true for the instant it ran.
 
 ## Ownership
 
-**Split marker** — a hidden file written into a vibe folder to record that this tool created
-it. It is a claim of ownership rather than a completion receipt, so it is written when the
+**Split marker** — in the folder split, a hidden file written into a vibe folder to record
+that this tool created it. It is a claim of ownership rather than a completion receipt, so it
+is written when the
 folder is created rather than after copying succeeds — a run interrupted mid-copy must still
 recognise the folder as its own on the next attempt. A folder that is non-empty and carries
 no marker is treated as hand-curated and refused, which is what keeps a split out of the

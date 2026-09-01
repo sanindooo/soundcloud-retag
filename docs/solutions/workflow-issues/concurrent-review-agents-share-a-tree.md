@@ -34,6 +34,14 @@ the guard always pass, ran the suite, watched every test still go green, and rev
 textbook mutation testing, and it proved a real P1 coverage gap that no amount of reading would have
 surfaced. It reverted cleanly and truthfully reported the tree as clean.
 
+One caveat on "clean", learned later in this repo: a source revert does not imply clean
+*derived* state. A line-move mutation preserves a file's byte count, and CPython validates a
+`.pyc` against source mtime at one-second granularity plus size — so a mutate-and-restore cycle
+completed inside one second can leave stale bytecode that still looks valid, and the next test
+run executes the mutation after the source is restored. `git status` and `diff` both report
+clean while the interpreter disagrees. See
+`docs/solutions/conventions/name-the-proposition-then-watch-the-test-fail.md`.
+
 The **security reviewer** was reading the same file during the seconds the mutation was live. It
 found a disabled safety guard and reported it as a **P0**, quoting the literal source line —
 including the comment `# DELIBERATELY BROKEN FOR REVIEW EXPERIMENT`.
