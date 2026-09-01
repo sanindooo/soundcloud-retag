@@ -20,7 +20,13 @@ from .llm_genre import LLMGenreResolver
 from .matching import MatchResult, SpotifyTrack, build_track, collect_audio_files, match_files
 from .playlists import load_config, validate_against_spotify
 from .safety import check_free_space, ensure_backup, estimate_bytes
-from .splitter import is_dataless, run_split, selections_from_report
+from .m3u import write_vibe_playlists
+from .splitter import (
+    build_match_map,
+    is_dataless,
+    run_split,
+    selections_from_report,
+)
 from .spotify import SpotifyClient, extract_playlist_id
 from .tagger import fetch_artwork, resolve_collision, target_path, write_tags
 
@@ -536,8 +542,13 @@ def split(
     ),
     music_dir: Optional[Path] = MUSIC_DIR_OPTION,
     dry: bool = typer.Option(False, "--dry", help="Preview every folder and copy; write nothing."),
+    playlists_only: bool = typer.Option(
+        False,
+        "--playlists",
+        help="Write one .m3u8 per vibe instead of copying files. No duplicate audio.",
+    ),
 ) -> None:
-    """Split the master playlist into sibling vibe folders."""
+    """Split the master playlist into sibling vibe folders, or into .m3u8 playlists."""
     settings.require_credentials()
     config = load_config(config_path) if config_path else load_config()
     # config.master.folder is a bare folder name, not a path: resolve it against
@@ -565,6 +576,17 @@ def split(
     if report.failures:
         raise SystemExit("Fix the unresolvable playlists before splitting.")
 
+    if playlists_only:
+        match_map = build_match_map(master_dir, master_tracks)
+        writes = write_vibe_playlists(
+            selections_from_report(report),
+            match_map,
+            output_dir=master_dir.parent,
+            dry_run=dry,
+        )
+        _render_playlists(writes, dry, master_dir)
+        return
+
     evicted = [p for p in master_dir.iterdir() if p.is_file() and is_dataless(p)]
     if evicted and not dry:
         console.print(
@@ -581,6 +603,30 @@ def split(
         dry_run=dry,
     )
     _render_split(result, dry)
+
+
+def _render_playlists(writes, dry: bool, master_dir: Path) -> None:
+    table = Table(title="Rekordbox playlists" + (" (dry run)" if dry else ""))
+    table.add_column("playlist")
+    table.add_column("tracks", justify="right")
+    table.add_column("not matched", justify="right")
+    for write in writes:
+        table.add_row(write.path.name, str(write.written), str(len(write.missing)))
+    console.print(table)
+
+    total = sum(w.written for w in writes)
+    if dry:
+        console.print(f"Dry run — {len(writes)} playlists, {total} entries. Nothing was written.")
+        return
+    console.print(
+        f"Wrote {len(writes)} playlists ({total} entries) to {writes[0].path.parent}"
+        if writes
+        else "No vibes configured."
+    )
+    console.print(
+        f"Every entry points at [bold]{master_dir}[/bold] — one copy per song, so importing "
+        "these adds playlists without duplicating anything in your collection."
+    )
 
 
 def _render_split(result, dry: bool) -> None:

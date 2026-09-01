@@ -129,10 +129,11 @@ skipped, but an interrupted one may produce `track (2).aiff`. Let a run finish.
 ## Verifying a change
 
 ```bash
-.venv/bin/python -m pytest -q     # 66 tests
+.venv/bin/python -m pytest -q     # 94 tests
 bash tests/test_wrapper.sh        # wrapper routing
 .venv/bin/python -m ruff check src tests
 ```
 
-`ruff` reports ~18 pre-existing findings in `cli.py`, `auth.py`, `llm_genre.py`
-and `matching.py`. Do not fix them incidentally; do not add new ones.
+`ruff` reports 30 pre-existing findings across `src` and `tests` — 23 in `cli.py`,
+3 in `llm_genre.py`, and one each in `auth.py`, `convert.py`, `matching.py` and
+`tests/test_splitter.py`. Do not fix them incidentally; do not add new ones.

@@ -36,6 +36,8 @@ check "plan --dry stays plan, no flag"   "plan"               plan --dry
 check "-n is an alias for --dry"         "apply --dry"        apply -n
 check "login ignores --dry"              "login"              login --dry
 check "apply keeps its own flags"        "apply --include-review --dry" apply --include-review --dry
+check "split keeps --playlists"          "split --playlists"  split --playlists
+check "split --playlists --dry"          "split --playlists --dry" split --playlists --dry
 
 # Routing assertions above only prove which argv the wrapper BUILDS. They said
 # nothing about whether the command accepts it, so `retag apply --dry` shipped
@@ -53,6 +55,7 @@ accepts() {
 }
 accepts apply --dry
 accepts split --dry
+accepts split --playlists
 
 if [ "$FAILURES" -eq 0 ]; then
   echo "all wrapper routing tests passed"
