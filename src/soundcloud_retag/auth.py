@@ -20,7 +20,10 @@ import httpx
 
 AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 TOKEN_URL = "https://accounts.spotify.com/api/token"
-SCOPES = "playlist-read-private playlist-read-collaborative"
+SCOPES = (
+    "playlist-read-private playlist-read-collaborative "
+    "playlist-modify-private playlist-modify-public"
+)
 
 SUCCESS_PAGE = b"""<!doctype html><meta charset=utf-8>
 <title>Authorised</title>

@@ -40,12 +40,22 @@ below and run it. Ask only when a choice is genuinely destructive or ambiguous.
 | "use this playlist instead" | pass the Spotify URL as an argument |
 | "do it to this other folder" | pass the folder path, or `-d "<path>"` |
 | "it's saying not authorised" | `retag login` |
+| "sort my new DNB/UKG/house/breaks" | `retag grow <dnb\|ukg\|house\|break> --dry`, then without `--dry` |
+| "since <date>" | add `--since YYYY-MM-DD` (default: that genre's last run) |
+| "re-sort it" | add `--resort` |
 
 Playlist and folder can be given in either order; each falls back to `.env`.
 
 ```bash
 retag apply "https://open.spotify.com/playlist/XXXX" "~/Music/Other Folder" --dry
 ```
+
+**Growth library.** `retag grow` writes to Spotify, so dry-run first and show the
+sort. Spotify's API cannot create folders or move playlists into them; new
+playlists are private and the user drags them into folders. Writing needs
+`playlist-modify-*` scope: on "Insufficient client scope", run `retag login --force`
+(plain `login` reuses the cached token). Dropped tracks (`"vibes": []`) are
+remembered in `.cache/grow-dropped.json` and skipped on later runs.
 
 ---
 
@@ -114,7 +124,10 @@ skipped, but an interrupted one may produce `track (2).aiff`. Let a run finish.
 
 | Path | What it is |
 |---|---|
-| `src/soundcloud_retag/cli.py` | Typer commands: `login`, `plan`, `apply`, `split` |
+| `src/soundcloud_retag/cli.py` | Typer commands: `login`, `plan`, `apply`, `split`, `grow` |
+| `src/soundcloud_retag/growth.py` | Growth library: sort new tracks into "DJ <genre> <vibe>" Spotify playlists |
+| `growth.toml` | Growth genres, source playlists and vibe descriptions (gitignored) |
+| `plans/grow-<genre>.json` | The editable sort `grow --dry` writes; the real run applies it |
 | `src/soundcloud_retag/convert.py` | AIFF transcode + losslessness verification |
 | `src/soundcloud_retag/splitter.py` | Vibe-folder splitting and unripped reporting |
 | `src/soundcloud_retag/playlists.py` | `playlists.toml` parsing and validation |
@@ -129,7 +142,7 @@ skipped, but an interrupted one may produce `track (2).aiff`. Let a run finish.
 ## Verifying a change
 
 ```bash
-.venv/bin/python -m pytest -q     # 94 tests
+.venv/bin/python -m pytest -q     # 102 tests
 bash tests/test_wrapper.sh        # wrapper routing
 .venv/bin/python -m ruff check src tests
 ```

@@ -15,6 +15,7 @@ from rich.table import Table
 from .auth import get_user_token
 from .config import settings
 from .convert import convert_to_aiff, probe_stream, require_binaries, verify_lossless
+from . import growth
 from .genre import GenreResolver
 from .llm_genre import LLMGenreResolver
 from .matching import MatchResult, SpotifyTrack, build_track, collect_audio_files, match_files
@@ -663,6 +664,120 @@ def _render_split(result, dry: bool) -> None:
         console.print(f'Unripped tracks {verb} {result.report_path}')
     if dry:
         console.print("[dim]Dry run — nothing was written.[/dim]")
+
+
+GROW_STATE = settings.cache_dir / "grow-state.json"
+GROW_DROPPED = settings.cache_dir / "grow-dropped.json"
+GROW_CONFIG_OPTION = typer.Option(
+    None, "--config", "-c", help="Path to growth.toml. Defaults to the repo root."
+)
+
+
+@app.command()
+def grow(
+    genre_key: str = typer.Argument(
+        ..., metavar="GENRE", help="A genre key from growth.toml, e.g. dnb."
+    ),
+    since: str | None = typer.Option(
+        None, "--since", help="Cutoff date, YYYY-MM-DD. Defaults to this genre's last run."
+    ),
+    dry: bool = typer.Option(False, "--dry", help="Sort and preview; change nothing on Spotify."),
+    resort: bool = typer.Option(
+        False, "--resort", help="Ignore the saved sort and ask Claude again."
+    ),
+    config_path: Path | None = GROW_CONFIG_OPTION,
+) -> None:
+    """Sort tracks added to a genre's source playlist into its vibe playlists on Spotify."""
+    settings.require_credentials()
+    config = growth.load_growth(config_path or settings.cache_dir.parent / "growth.toml")
+    genre = config.genres.get(genre_key.lower())
+    if genre is None:
+        raise typer.BadParameter(f"Unknown genre. Choose from: {', '.join(config.genres)}")
+    since = since or growth.last_runs(GROW_STATE).get(genre.key)
+    if not since or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", since):
+        raise typer.BadParameter("Give a cutoff with --since YYYY-MM-DD.")
+
+    with SpotifyClient(
+        settings.spotify_client_id,
+        settings.spotify_client_secret,
+        settings.spotify_redirect_uri,
+        settings.token_cache_path,
+    ) as client:
+        source_id = extract_playlist_id(genre.source)
+        skip = growth.dropped(GROW_DROPPED, genre.key)
+        tracks = [
+            t for t in growth.new_tracks(client.playlist_entries(source_id), since)
+            if t["id"] not in skip
+        ]
+        source_name = client.playlist_name(source_id)
+        console.print(f"{source_name}: {len(tracks)} tracks added since {since}")
+        if not tracks:
+            return
+
+        sort_path = settings.cache_dir.parent / "plans" / f"grow-{genre.key}.json"
+        track_ids = [t["id"] for t in tracks]
+        sorted_tracks = None if resort else growth.load_sort(sort_path, since, track_ids)
+        if sorted_tracks is None:
+            if not settings.anthropic_api_key:
+                raise SystemExit("ANTHROPIC_API_KEY is not set in .env; it is needed to sort.")
+            console.print(f"Sorting with {growth.MODEL}…")
+            vibes = growth.classify(tracks, genre, settings.anthropic_api_key)
+            sorted_tracks = [{**track, "vibes": v} for track, v in zip(tracks, vibes, strict=True)]
+            growth.save_sort(sort_path, genre, since, sorted_tracks)
+
+        existing = client.my_playlists()
+        targets = [growth.playlist_name(config.prefix, genre, v) for v in genre.vibes]
+        if genre.all_playlist:
+            targets.append(growth.playlist_name(config.prefix, genre, "All"))
+        already_in = {
+            name: {track["id"] for track in client.playlist_tracks(existing[name])}
+            for name in targets
+            if name in existing
+        }
+        plan = growth.plan_additions(sorted_tracks, genre, config.prefix, already_in)
+        unsorted = [t for t in sorted_tracks if t.get("vibes") is None]
+        _render_grow(plan, existing, sorted_tracks, unsorted)
+
+        if dry:
+            console.print(
+                f"[dim]Dry run, nothing changed on Spotify. Edit {sort_path} to move or drop "
+                "tracks (\"vibes\": [] drops one), then run without --dry.[/dim]"
+            )
+            return
+        if unsorted:
+            raise SystemExit(f"{len(unsorted)} tracks have no vibe. Fill them in {sort_path}.")
+
+        for name, uris in plan.items():
+            if not uris:
+                continue
+            playlist_id = existing.get(name) or client.create_playlist(name)
+            client.add_to_playlist(playlist_id, uris)
+        growth.record_dropped(
+            GROW_DROPPED, genre.key, {t["id"] for t in sorted_tracks if t.get("vibes") == []}
+        )
+        growth.record_run(GROW_STATE, genre.key, datetime.now().strftime("%Y-%m-%d"))
+        added = sum(len(uris) for uris in plan.values())
+        console.print(f"[green]Added {added} entries.[/green] New playlists are private; "
+                      "drag them into your Spotify folders.")
+
+
+def _render_grow(plan: dict, existing: dict, sorted_tracks: list, unsorted: list) -> None:
+    table = Table(title="Growth playlists")
+    table.add_column("playlist")
+    table.add_column("adding", justify="right")
+    table.add_column("status")
+    for name, uris in plan.items():
+        table.add_row(name, str(len(uris)), "exists" if name in existing else "[green]new[/green]")
+    console.print(table)
+    for track in sorted_tracks:
+        vibes = track.get("vibes")
+        if vibes is None:
+            label = "[red]unsorted[/red]"
+        else:
+            label = ", ".join(vibes) or "[dim]dropped[/dim]"
+        console.print(f"  {track['artists']} - {track['title']}  [cyan]{label}[/cyan]")
+    if unsorted:
+        console.print(f"[red]{len(unsorted)} tracks could not be sorted.[/red]")
 
 
 if __name__ == "__main__":
