@@ -9,6 +9,12 @@ below and run it. Ask only when a choice is genuinely destructive or ambiguous.
 
 ---
 
+## Who uses this
+
+Stephen DJs house, UK garage, disco and some hard house, and uses this repo to prep his own library. He runs Rekordbox 5.8.7 on this Mac, plays on Pioneer gear (XDJ-700 class) and rehearses at Pirate Studios. He rides a track for about 2:30 to 3:00 before mixing out, so time sets at about 2:45 a track (an hour is roughly 22 tracks), not full length. AIFF is the library format. He is relaxed about source quality for a rehearsal but wants to know which tracks are 128k-class before a club gig. Never suggest rip tools that strip DRM. Set planning notes: `docs/set-planning-op001.md`.
+
+---
+
 ## Safety rules — these are not negotiable
 
 1. **Always dry-run first.** `--dry` on any command previews and writes nothing.
