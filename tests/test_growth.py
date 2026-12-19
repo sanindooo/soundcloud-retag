@@ -98,3 +98,22 @@ def test_dropped_tracks_are_remembered_per_genre(tmp_path: Path):
     growth.record_dropped(path, "ukg", {"b"})
     assert growth.dropped(path, "ukg") == {"a", "b"}
     assert growth.dropped(path, "house") == set()
+
+
+def test_classify_forces_a_structured_reply(monkeypatch):
+    """The model wrapped its JSON in stray markup (seen 2026-12-19); a structured reply cannot."""
+    import anthropic
+    from types import SimpleNamespace
+
+    calls = []
+
+    class FakeMessages:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            block = SimpleNamespace(type="text", text='{"vibes": [["Sweet"], ["Dancer"]]}')
+            return SimpleNamespace(content=[block])
+
+    monkeypatch.setattr(anthropic, "Anthropic", lambda api_key: SimpleNamespace(messages=FakeMessages()))
+    tracks = [{"artists": "A", "title": "One"}, {"artists": "B", "title": "Two"}]
+    assert growth.classify(tracks, UKG, "key") == [["Sweet"], ["Dancer"]]
+    assert calls[0]["output_config"]["format"]["type"] == "json_schema"

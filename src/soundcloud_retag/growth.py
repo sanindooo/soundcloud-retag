@@ -18,6 +18,17 @@ from typing import Any
 
 MODEL = "claude-sonnet-5-5"
 BATCH_SIZE = 40
+SORT_FORMAT = {
+    "type": "json_schema",
+    "schema": {
+        "type": "object",
+        "properties": {
+            "vibes": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}
+        },
+        "required": ["vibes"],
+        "additionalProperties": False,
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -131,6 +142,8 @@ def classify(tracks: list[dict[str, str]], genre: Genre, api_key: str) -> list[l
             max_tokens=4000,
             system=system_prompt(genre),
             messages=[{"role": "user", "content": f"Sort these {len(batch)} tracks:\n\n{listing}"}],
+            # Structured output: free-text replies came back wrapped in stray markup.
+            output_config={"format": SORT_FORMAT},
         )
         text = "".join(block.text for block in message.content if block.type == "text")
         result.extend(parse_vibes(text, len(batch), allowed))
