@@ -1,0 +1,39 @@
+# growth.toml: the DJ growth library. `retag grow <key>` sorts tracks added to
+# each source playlist into "<prefix> <name> <vibe>" playlists on Spotify.
+# The descriptions are what Claude reads to decide where a track goes.
+
+prefix = "DJ"
+
+[[genre]]
+key    = "dnb"
+name   = "DNB"
+source = "https://open.spotify.com/playlist/XXXXXXXXXXXXXXXXXXXXXX"
+all    = false
+
+[genre.vibes]
+"Jump Up"            = "bouncy, wobbly bass riffs, playful and cheeky, made for big crowds"
+"140"                = "halftime or 140 BPM crossover, dubstep-leaning weight"
+"Dancefloor Happy"   = "big uplifting vocals and euphoric drops, festival singalongs"
+"Dancefloor Dirty"   = "dancefloor energy with grittier, harder-hitting basslines"
+"Dancefloor Liquid"  = "liquid melodies and vocals, but punchy enough for peak time"
+"Dancefloor General" = "dancefloor bangers that don't lean any particular way"
+"Filth Weapons"      = "the heaviest, most aggressive neuro and tear-out drops, for peak time"
+"Filth Light"        = "dark and heavy but more rolling and controlled, good for warming into filth"
+"Liquid Upbeat"      = "bright, rolling liquid with energy and pace"
+"Liquid Happy/Vibey" = "warm, soulful, feel-good vocal liquid"
+"Liquid Deep"        = "moody, minimal, atmospheric liquid for late nights or warm-ups"
+"Jungle Happy/Vibey" = "sunny ragga or soul jungle with chopped breaks and positive vocals"
+"Jungle Dirty"       = "dark, heavy amen-driven jungle with MCs and dubwise bass"
+"Jungle General"     = "classic jungle rollers in the middle ground"
+
+[[genre]]
+key    = "ukg"
+name   = "UKG"
+source = "https://open.spotify.com/playlist/XXXXXXXXXXXXXXXXXXXXXX"
+all    = true
+
+[genre.vibes]
+"Dancer" = "bouncy, upbeat 2-step and speed garage that keeps the floor moving"
+"Sweet"  = "soulful, melodic, vocal-led garage that feels warm"
+"Wobbly" = "bass-heavy and wonky, driven by bassline and wobbles"
+"Grimey" = "dark, gritty and MC-led, with a grime edge"

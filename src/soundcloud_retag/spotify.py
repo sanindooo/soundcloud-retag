@@ -107,11 +107,15 @@ class SpotifyClient:
         return self._get(f"{API}/playlists/{playlist_id}", {"fields": "name"}).get("name", "")
 
     def playlist_tracks(self, playlist_id: str) -> list[dict[str, Any]]:
-        """Every track object in the playlist, following pagination.
+        """Every track object in the playlist, following pagination."""
+        return [track for _added_at, track in self.playlist_entries(playlist_id)]
+
+    def playlist_entries(self, playlist_id: str) -> list[tuple[str, dict[str, Any]]]:
+        """(added_at, track) for every track in the playlist, following pagination.
 
         Uses /items — /tracks was removed in the February 2026 API revision.
         """
-        collected: list[dict[str, Any]] = []
+        collected: list[tuple[str, dict[str, Any]]] = []
         url = f"{API}/playlists/{playlist_id}/items"
         params: dict[str, Any] | None = {"limit": 100}
         while url:
@@ -127,10 +131,52 @@ class SpotifyClient:
                 if candidate.get("type") not in (None, "track"):
                     continue  # skip podcast episodes
                 if candidate.get("id"):
-                    collected.append(candidate)
+                    collected.append((entry.get("added_at") or "", candidate))
             url = page.get("next") or ""
             params = None
         return collected
+
+    def my_playlists(self) -> dict[str, str]:
+        """{name: id} for every playlist in the user's library."""
+        found: dict[str, str] = {}
+        url = f"{API}/me/playlists"
+        params: dict[str, Any] | None = {"limit": 50}
+        while url:
+            page = self._get(url, params)
+            for playlist in page.get("items", []):
+                if playlist and playlist.get("name") not in found:
+                    found[playlist["name"]] = playlist["id"]
+            url = page.get("next") or ""
+            params = None
+        return found
+
+    def _post(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
+        for _attempt in range(5):
+            response = self._http.post(
+                url, json=payload, headers={"Authorization": f"Bearer {self._authorize()}"}
+            )
+            if response.status_code == 429:
+                time.sleep(float(response.headers.get("Retry-After", "2")) + 1)
+                continue
+            if response.status_code == 403:
+                raise SystemExit(
+                    f"Spotify returned 403 for {url}: {response.text}\n"
+                    "If it says 'Insufficient client scope', run `retag login --force`."
+                )
+            response.raise_for_status()
+            return response.json()
+        raise SystemExit("Spotify kept rate-limiting us; try again shortly.")
+
+    def create_playlist(self, name: str) -> str:
+        """Create a private playlist and return its ID.
+
+        Feb 2026: POST /users/{id}/playlists was replaced by POST /me/playlists.
+        """
+        return self._post(f"{API}/me/playlists", {"name": name, "public": False})["id"]
+
+    def add_to_playlist(self, playlist_id: str, uris: list[str]) -> None:
+        for start in range(0, len(uris), 100):
+            self._post(f"{API}/playlists/{playlist_id}/items", {"uris": uris[start : start + 100]})
 
     # NOTE: artist genres are gone. Spotify removed the `genres` field from the
     # artist object in the Feb 2026 revision, and /artists?ids= (batch) now 403s

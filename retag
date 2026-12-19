@@ -8,6 +8,7 @@
 #   retag apply <link> --dry    preview the apply, write nothing
 #   retag split                 split the master playlist into vibe folders
 #   retag split --dry           preview the split, write nothing
+#   retag grow dnb --dry        sort new DNB tracks into vibe playlists, preview only
 set -euo pipefail
 
 # Resolve symlinks so the wrapper works when linked onto PATH.
@@ -59,7 +60,7 @@ done
 SUBCOMMAND=""
 if [ ${#PASSTHROUGH[@]} -gt 0 ]; then
   case "${PASSTHROUGH[0]}" in
-    plan|apply|login|split)
+    plan|apply|login|split|grow)
       SUBCOMMAND="${PASSTHROUGH[0]}"
       PASSTHROUGH=(${PASSTHROUGH[@]+"${PASSTHROUGH[@]:1}"})
       ;;
@@ -76,7 +77,7 @@ fi
 # positional folder argument and `plan` died with "Not a directory: split".
 if [ "$DRY_RUN" -eq 1 ]; then
   case "$SUBCOMMAND" in
-    apply|split) PASSTHROUGH+=(--dry) ;;
+    apply|split|grow) PASSTHROUGH+=(--dry) ;;
     plan) ;;  # plan is already a dry run; the flag would be redundant
     login) echo "--dry has no meaning for login; ignoring." >&2 ;;
   esac
